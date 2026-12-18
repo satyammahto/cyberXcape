@@ -5,8 +5,10 @@ import { type AdminTabProps, Badge, EmptyState, Field, Panel, btnGhost, btnPrima
 
 type Draft = Omit<McqQuestionDoc, 'id'> & { id?: string };
 
-const blankDraft = (position: number): Draft => ({
+const blankDraft = (position: number, stage: 1 | 2 = 1): Draft => ({
   position,
+  stage,
+  code: '',
   category: '',
   prompt: '',
   options: ['', '', '', ''],
@@ -25,9 +27,33 @@ const IMPORT_EXAMPLE = `[
     "options": ["80", "443", "22", "8080"],
     "correctIndex": 1,
     "points": 50,
-    "negativePoints": 0
+    "negativePoints": 0,
+    "stage": 1
+  },
+  {
+    "stage": 2,
+    "category": "C debugging",
+    "prompt": "What does this program print?",
+    "code": "#include <stdio.h>\nint main(void) {\n    printf(\"%d\", 7 / 2);\n    return 0;\n}",
+    "options": ["3", "3.5", "4", "Compile error"],
+    "correctIndex": 0
   }
 ]`;
+
+const stageOf = (q: Pick<McqQuestionDoc, 'stage'>): 1 | 2 => (q.stage === 2 ? 2 : 1);
+
+/** Tab inserts 4 spaces in code textareas instead of leaving the field. */
+const handleCodeTab = (e: React.KeyboardEvent<HTMLTextAreaElement>, onChange: (v: string) => void) => {
+  if (e.key !== 'Tab') return;
+  e.preventDefault();
+  const el = e.currentTarget;
+  const { selectionStart: a, selectionEnd: b, value } = el;
+  const next = `${value.slice(0, a)}    ${value.slice(b)}`;
+  onChange(next);
+  requestAnimationFrame(() => {
+    el.selectionStart = el.selectionEnd = a + 4;
+  });
+};
 
 export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, notify, fail, confirm }) => {
   const { questions, eventConfig } = snap;
@@ -48,11 +74,18 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
   const [pdfPoints, setPdfPoints] = useState(50);
   const [pdfNegative, setPdfNegative] = useState(0);
   const [pdfReplace, setPdfReplace] = useState(false);
+  const [pdfStage, setPdfStage] = useState<1 | 2>(1);
+  const [stageFilter, setStageFilter] = useState<'all' | 1 | 2>('all');
 
-  const live = eventConfig.phase === 'stage1';
+  const live = eventConfig.phase === 'stage1' || eventConfig.phase === 'stage2';
+  const liveStageNo = eventConfig.phase === 'stage1' ? 1 : 2;
   const nextPos = questions.reduce((m, q) => Math.max(m, q.position), 0) + 1;
-  const active = questions.filter((q) => q.isActive);
+  const visible = stageFilter === 'all' ? questions : questions.filter((q) => stageOf(q) === stageFilter);
+  const active = visible.filter((q) => q.isActive);
   const totalPts = active.reduce((a, q) => a + q.points, 0);
+  const countFor = (stage: 1 | 2) => questions.filter((q) => q.isActive && stageOf(q) === stage).length;
+  const ptsFor = (stage: 1 | 2) =>
+    questions.filter((q) => q.isActive && stageOf(q) === stage).reduce((a, q) => a + q.points, 0);
 
   const save = async () => {
     if (!draft) return;
@@ -152,12 +185,14 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
         negativePoints: r.negativePoints ?? pdfNegative,
         explanation: r.explanation || '',
         lockOptions: Boolean(r.lockOptions),
+        stage: pdfStage,
+        code: r.code ?? null,
       }));
       const out = await api<{ added: number }>('/api/admin/questions/import', {
         method: 'POST',
-        body: { questions: payload, replace: pdfReplace },
+        body: { questions: payload, replaceStage: pdfReplace ? pdfStage : undefined },
       });
-      notify(`Imported ${out.added} questions from PDF.`);
+      notify(`Imported ${out.added} questions into Stage ${pdfStage} from PDF.`);
       setPdfOpen(false);
       setPdfRows([]);
       setPdfWarnings([]);
@@ -171,10 +206,33 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-2">
+        {([
+          ['all', `All (${questions.length})`],
+          [1, `Stage 1 · Quiz (${countFor(1)} active · ${ptsFor(1)} pts)`],
+          [2, `Stage 2 · C code MCQs (${countFor(2)} active · ${ptsFor(2)} pts)`],
+        ] as Array<['all' | 1 | 2, string]>).map(([key, label]) => (
+          <button
+            key={String(key)}
+            type="button"
+            onClick={() => setStageFilter(key)}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-mono cursor-pointer ${
+              stageFilter === key
+                ? 'bg-[#0F2417] border-[#22C55E] text-[#86EFAC]'
+                : 'bg-[#050806] border-[#22C55E]/20 text-[#9FB0A6] hover:border-[#22C55E]/50'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <Panel
-        title={`Stage 1 · Quiz questions (${active.length} active / ${questions.length})`}
-        subtitle={`Multiple choice, graded on the server. Active total: ${totalPts} pts. ${
-          live ? 'Stage 1 is live: you can fix wording, but not add, remove or hide questions.' : ''
+        title={`${
+          stageFilter === 'all' ? 'All questions' : stageFilter === 1 ? 'Stage 1 · Quiz questions' : 'Stage 2 · C code MCQs'
+        } (${active.length} active / ${visible.length})`}
+        subtitle={`Multiple choice, graded on the server. Active total: ${totalPts} pts. Stage 2 questions can include a code snippet shown with line numbers. ${
+          live ? `Stage ${liveStageNo} is live: you can fix wording, but not add, remove or hide questions.` : ''
         }`}
         padded={false}
         actions={
@@ -193,21 +251,35 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
             <button type="button" className={btnGhost} onClick={() => setImportOpen(true)} disabled={live}>
               <Upload className="w-3.5 h-3.5" /> Bulk import
             </button>
-            <button type="button" className={btnPrimary} onClick={() => setDraft(blankDraft(nextPos))} disabled={live}>
+            <button
+              type="button"
+              className={btnPrimary}
+              onClick={() => setDraft(blankDraft(nextPos, stageFilter === 2 ? 2 : 1))}
+              disabled={live}
+            >
               <Plus className="w-3.5 h-3.5" /> Add question
             </button>
           </>
         }
       >
-        {questions.length === 0 ? (
+        {visible.length === 0 ? (
           <EmptyState>No questions yet. Add one, import JSON, or import from a PDF.</EmptyState>
         ) : (
           <ul className="divide-y divide-[#22C55E]/10">
-            {questions.map((q) => (
+            {visible.map((q) => (
               <li key={q.id} className={`px-5 py-3.5 flex gap-4 ${q.isActive ? '' : 'opacity-50'}`}>
                 <div className="font-mono text-xs text-[#4ADE80] w-8 pt-0.5">#{q.position}</div>
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 mb-1">
+                    <Badge
+                      className={
+                        stageOf(q) === 2
+                          ? 'bg-sky-950/50 border-sky-500/40 text-sky-300'
+                          : 'bg-[#050806] border-[#22C55E]/40 text-[#4ADE80]'
+                      }
+                    >
+                      {stageOf(q) === 2 ? 'Stage 2 · Code' : 'Stage 1'}
+                    </Badge>
                     {q.category && <Badge className="bg-[#050806] border-[#22C55E]/25 text-[#9FB0A6]">{q.category}</Badge>}
                     <Badge className="bg-[#0F2417] border-[#22C55E]/40 text-[#86EFAC]">+{q.points}</Badge>
                     {q.negativePoints > 0 && (
@@ -221,6 +293,14 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                     {!q.isActive && <Badge className="bg-[#050806] border-amber-500/40 text-amber-300">hidden</Badge>}
                   </div>
                   <div className="text-sm text-[#F1F5F2]">{q.prompt}</div>
+                  {q.code && (
+                    <pre
+                      className="mt-1.5 max-h-28 overflow-auto rounded-md bg-[#050806] border border-[#22C55E]/15 px-3 py-2 text-[11px] leading-snug font-mono text-[#CBD5CE] whitespace-pre"
+                      style={{ fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}
+                    >
+                      {q.code}
+                    </pre>
+                  )}
                   <div className="mt-1.5 grid sm:grid-cols-2 gap-x-4 gap-y-0.5 text-xs">
                     {q.options.map((o, i) => (
                       <div key={i} className={i === q.correctIndex ? 'text-[#4ADE80]' : 'text-[#9FB0A6]'}>
@@ -236,7 +316,15 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                     title="Edit"
                     aria-label="Edit question"
                     className={btnGhost}
-                    onClick={() => setDraft({ ...q, options: [...q.options], lockOptions: Boolean(q.lockOptions) })}
+                    onClick={() =>
+                      setDraft({
+                        ...q,
+                        options: [...q.options],
+                        lockOptions: Boolean(q.lockOptions),
+                        stage: stageOf(q),
+                        code: q.code ?? '',
+                      })
+                    }
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
@@ -254,6 +342,8 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                         position: nextPos,
                         prompt: `${q.prompt} (copy)`,
                         lockOptions: Boolean(q.lockOptions),
+                        stage: stageOf(q),
+                        code: q.code ?? '',
                       });
                     }}
                   >
@@ -297,6 +387,18 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
       {draft && (
         <Modal title={draft.id ? 'Edit question' : 'New question'} onClose={() => setDraft(null)}>
           <div className="space-y-4">
+            <Field label="Stage" htmlFor="q-stage">
+              <select
+                id="q-stage"
+                value={stageOf(draft)}
+                disabled={live && Boolean(draft.id)}
+                onChange={(e) => setDraft({ ...draft, stage: Number(e.target.value) === 2 ? 2 : 1 })}
+                className={inputCls}
+              >
+                <option value={1}>Stage 1 · Quiz</option>
+                <option value={2}>Stage 2 · C code MCQ</option>
+              </select>
+            </Field>
             <Field label="Question" htmlFor="q-prompt">
               <textarea
                 id="q-prompt"
@@ -304,6 +406,19 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                 value={draft.prompt}
                 onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
                 className={inputCls}
+              />
+            </Field>
+            <Field label="Code snippet (optional, shown with line numbers; spacing is kept)" htmlFor="q-code">
+              <textarea
+                id="q-code"
+                rows={stageOf(draft) === 2 ? 12 : 4}
+                spellCheck={false}
+                value={draft.code ?? ''}
+                placeholder={'#include <stdio.h>\nint main(void) {\n    ...\n}'}
+                onKeyDown={(e) => handleCodeTab(e, (v) => setDraft({ ...draft, code: v }))}
+                onChange={(e) => setDraft({ ...draft, code: e.target.value })}
+                className={`${inputCls} font-mono text-xs whitespace-pre`}
+                style={{ fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}
               />
             </Field>
             <div>
@@ -375,7 +490,7 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
               </label>
               {live && Boolean(draft.id) && (
                 <p className="text-[11px] text-amber-300/90 pl-5">
-                  Locked while Stage 1 is live so open participant screens keep consistent answer mapping.
+                  Locked while Stage {liveStageNo} is live so open participant screens keep consistent answer mapping.
                 </p>
               )}
             </div>
@@ -414,7 +529,8 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
             <p className="text-xs text-[#9FB0A6]">
               Paste a JSON array. Each item needs <code>prompt</code>, <code>options</code> (2 to 6) and{' '}
               <code>correctIndex</code> (0 = first option). <code>points</code>, <code>negativePoints</code>,{' '}
-              <code>category</code> are optional.
+              <code>category</code>, <code>stage</code> (1 or 2, default 1) and <code>code</code> (a code snippet, use{' '}
+              <code>\n</code> for new lines) are optional.
             </p>
             <textarea
               aria-label="Questions JSON"
@@ -426,7 +542,7 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
             />
             <label className="flex items-center gap-2 text-xs text-[#CBD5CE]">
               <input type="checkbox" checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} className="accent-[#22C55E]" />
-              Replace all existing questions
+              Replace all existing questions (both stages)
             </label>
             <div className="flex justify-end gap-2">
               <button type="button" className={btnGhost} onClick={() => setImportOpen(false)}>
@@ -464,7 +580,18 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                   />
                 </label>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[#22C55E]/10">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#22C55E]/10">
+                <Field label="Import into" htmlFor="pdf-stage">
+                  <select
+                    id="pdf-stage"
+                    value={pdfStage}
+                    onChange={(e) => setPdfStage(Number(e.target.value) === 2 ? 2 : 1)}
+                    className={inputCls}
+                  >
+                    <option value={1}>Stage 1 · Quiz</option>
+                    <option value={2}>Stage 2 · C code MCQs</option>
+                  </select>
+                </Field>
                 <Field label="Default points" htmlFor="pdf-pts">
                   <input
                     id="pdf-pts"
@@ -493,7 +620,7 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                       onChange={(e) => setPdfReplace(e.target.checked)}
                       className="accent-[#22C55E]"
                     />
-                    Replace existing bank
+                    Replace this stage&apos;s questions
                   </label>
                 </div>
               </div>

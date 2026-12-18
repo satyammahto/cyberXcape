@@ -54,7 +54,7 @@ export const PHASE_LABELS: Record<EventConfigDoc['phase'], string> = {
   waiting: 'Waiting room',
   stage1: 'Stage 1 live · Quiz',
   stage1_ended: 'Stage 1 ended',
-  stage2: 'Stage 2 live · Programs',
+  stage2: 'Stage 2 live · Code Breaker',
   completed: 'Completed',
 };
 

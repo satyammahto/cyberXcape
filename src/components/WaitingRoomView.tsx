@@ -59,7 +59,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
     if (isQualified) {
       headline = 'Congratulations! You Qualified for Stage 2';
       subtitle =
-        'Stand by in the vault — Stage 2 will launch automatically as soon as the Admin starts the coding round.';
+        'Stand by in the vault — Stage 2 will launch automatically as soon as the Admin starts the C code-breaker round.';
       tone = 'qualified';
     } else {
       headline = 'Sorry — You Did Not Qualify / Disqualified';
@@ -71,7 +71,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
   } else if (phase === 'stage2' && team.stage2SubmittedAtMs) {
     headline = 'Stage 2 Complete — Awaiting Admin Finalization';
     subtitle =
-      'Your Stage 2 solutions have been sealed on the server. Stand by for the official competition conclusion.';
+      'Your Stage 2 answers have been sealed on the server. Stand by for the official competition conclusion.';
     tone = 'qualified';
   } else if (phase === 'stage2') {
     headline = 'Stage 2 In Progress — Not Qualified';

@@ -57,7 +57,10 @@ export interface TeamDoc {
   stage1Score?: number | null;
   stage2Score?: number | null;
   stage1Draft?: Record<string, number>;
+  /** Legacy (JS program mode). Not used now that Stage 2 is a code MCQ round. */
   stage2Draft?: Record<string, string>;
+  /** Stage 2 code-MCQ answers: {questionId: optionIndex} (original option order). */
+  stage2Answers?: Record<string, number>;
   createdAt: string;
 }
 
@@ -84,10 +87,14 @@ export interface StageResultDoc {
   totalElapsedMs: number;
 }
 
+export type QuestionStage = 1 | 2;
+
 export interface SanitizedMcqQuestion {
   id: string;
   category: string;
   prompt: string;
+  /** Optional code snippet shown under the prompt (Stage 2 C debugging). */
+  code?: string;
   options: string[];
   points: number;
 }
@@ -115,6 +122,10 @@ export interface McqQuestionDoc {
   negativePoints: number;
   explanation: string;
   lockOptions?: boolean;
+  /** 1 = Stage 1 quiz, 2 = Stage 2 code MCQ round. Missing means 1. */
+  stage?: QuestionStage;
+  /** Optional code snippet shown under the prompt, whitespace preserved. */
+  code?: string | null;
   isActive: boolean;
 }
 
@@ -165,7 +176,10 @@ export interface TeamDetail {
   team: TeamDoc;
   result: StageResultDoc | null;
   stage1: TeamStage1AnswerDetail[];
+  /** Legacy program details (always empty in code-MCQ mode). */
   stage2: TeamStage2ProgramDetail[];
+  /** Stage 2 code-MCQ answers. */
+  stage2Mcq: TeamStage1AnswerDetail[];
 }
 
 export interface DiagnosticCaseResult {
@@ -204,6 +218,8 @@ export interface PdfImportedQuestion {
   negativePoints?: number;
   explanation?: string;
   lockOptions?: boolean;
+  stage?: QuestionStage;
+  code?: string | null;
   warning?: string | null;
 }
 
@@ -215,6 +231,7 @@ export interface PdfImportPreviewResponse {
 
 export interface QuestionAccuracyStat {
   questionId: string;
+  stage: QuestionStage;
   position: number;
   category: string;
   prompt: string;
@@ -251,6 +268,7 @@ export const SCHEMA_LIMITS = {
   memberNameMaxLength: 40,
   accessCodeMaxLength: 24,
   codeSubmissionMaxBytes: 12_000,
+  questionCodeMaxLength: 6_000,
   maxQuestions: 200,
   maxChallenges: 30,
   maxCasesPerChallenge: 40,

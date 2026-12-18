@@ -25,7 +25,38 @@ interface Stage1TerminalProps {
   serverOffsetMs: number;
   onTeamUpdated: (updatedTeam: TeamDoc) => void;
   onStageSubmitted: (updatedTeam: TeamDoc) => void;
+  /** 1 = Stage 1 quiz (default), 2 = Stage 2 C debugging code MCQs. */
+  stage?: 1 | 2;
 }
+
+/** Read-only code viewer with line numbers (Stage 2 C debugging questions). */
+const CodeBlock: React.FC<{ code: string }> = ({ code }) => {
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  const gutter = String(lines.length).length;
+  return (
+    <div
+      className="rounded-xl border border-[#22C55E]/25 bg-[#050806] overflow-x-auto select-none"
+      onCopy={(e) => e.preventDefault()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <pre
+        className="py-3 text-[13px] leading-[1.55] font-mono text-[#D1FAE5] min-w-max"
+        // No ligatures: "<=" must not render as "≤" in a debugging round.
+        style={{ fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}
+        aria-label="Program code"
+      >
+        {lines.map((line, i) => (
+          <div key={i} className="flex">
+            <span className="sticky left-0 bg-[#050806] text-right text-[#4B5F52] pl-3 pr-3 border-r border-[#22C55E]/15 select-none" style={{ width: `calc(${gutter}ch + 1.5rem + 1px)`, flex: 'none' }}>
+              {i + 1}
+            </span>
+            <code className="pl-4 pr-6 whitespace-pre">{line || ' '}</code>
+          </div>
+        ))}
+      </pre>
+    </div>
+  );
+};
 
 type SaveStatus = 'saved' | 'saving' | 'retrying';
 
@@ -43,12 +74,17 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
   serverOffsetMs,
   onTeamUpdated,
   onStageSubmitted,
+  stage = 1,
 }) => {
+  const isS2 = stage === 2;
+  const remoteDraft = isS2 ? team.stage2Answers : team.stage1Draft;
+  const stageSubmittedAtMs = isS2 ? team.stage2SubmittedAtMs : team.stage1SubmittedAtMs;
+  const stageLabel = `Stage ${stage}`;
   const [questions, setQuestions] = useState<SanitizedMcqQuestion[]>([]);
-  const [answers, setAnswers] = useState<Record<string, number>>(() => team.stage1Draft || {});
+  const [answers, setAnswers] = useState<Record<string, number>>(() => (isS2 ? team.stage2Answers : team.stage1Draft) || {});
   const [flagged, setFlagged] = useState<Record<string, boolean>>(() => {
     try {
-      const raw = sessionStorage.getItem(`s1-flags-${team.teamCode}`);
+      const raw = sessionStorage.getItem(`s${stage}-flags-${team.teamCode}`);
       return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
     } catch {
       return {};
@@ -62,8 +98,10 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [fallbackStartMs, setFallbackStartMs] = useState<number>(() => Date.now());
 
-  const durationSec = eventConfig.stage1DurationSec || 1800;
-  const stageStartMs = team.stage1StartedAtMs ?? eventConfig.stage1StartedAtMs ?? fallbackStartMs;
+  const durationSec = isS2 ? eventConfig.stage2DurationSec || 2700 : eventConfig.stage1DurationSec || 1800;
+  const stageStartMs = isS2
+    ? team.stage2StartedAtMs ?? eventConfig.stage2StartedAtMs ?? fallbackStartMs
+    : team.stage1StartedAtMs ?? eventConfig.stage1StartedAtMs ?? fallbackStartMs;
   const [remainingSec, setRemainingSec] = useState<number>(durationSec);
 
   const maxStrikes = eventConfig.maxStrikes ?? 3;
@@ -78,7 +116,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
 
   const proctoringEnabled =
     !submitting &&
-    !team.stage1SubmittedAtMs &&
+    !stageSubmittedAtMs &&
     team.strikeCount < maxStrikes &&
     team.qualificationStatus !== 'DISQUALIFIED';
 
@@ -90,7 +128,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
     dismissWarningAndResume,
   } = useAntiCheat({
     enabled: proctoringEnabled,
-    stage: 1,
+    stage,
     participantToken,
     initialStrikeCount: team.strikeCount,
     maxStrikes,
@@ -99,35 +137,35 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(`s1-flags-${team.teamCode}`, JSON.stringify(flagged));
+      sessionStorage.setItem(`s${stage}-flags-${team.teamCode}`, JSON.stringify(flagged));
     } catch {
       // ignore storage errors
     }
-  }, [flagged, team.teamCode]);
+  }, [flagged, stage, team.teamCode]);
 
   // Warn only while active or unsaved edits exist
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       const hasDirty = Object.keys(dirtyAnswersRef.current).length > 0;
-      if (hasDirty || (!team.stage1SubmittedAtMs && !submitting)) {
+      if (hasDirty || (!stageSubmittedAtMs && !submitting)) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [submitting, team.stage1SubmittedAtMs]);
+  }, [submitting, stageSubmittedAtMs]);
 
   // Load sanitized Stage 1 questions + persisted draft
   useEffect(() => {
     let active = true;
     const loadQuestions = async () => {
       try {
-        const res = await fetch('/api/stages/1/questions', {
+        const res = await fetch(`/api/stages/${stage}/questions`, {
           headers: participantToken ? { Authorization: `Bearer ${participantToken}` } : {},
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load Stage 1 questions.');
+        if (!res.ok) throw new Error(data.error || `Failed to load ${stageLabel} questions.`);
         if (!active) return;
         setQuestions(data.questions || []);
         if (data.draftAnswers) {
@@ -136,7 +174,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
         if (typeof data.stageStartedAtMs === 'number') setFallbackStartMs(data.stageStartedAtMs);
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : 'Unable to initialize Stage 1.');
+          setError(err instanceof Error ? err.message : `Unable to initialize ${stageLabel}.`);
         }
       } finally {
         if (active) setLoading(false);
@@ -146,16 +184,16 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
     return () => {
       active = false;
     };
-  }, [participantToken]);
+  }, [participantToken, stage, stageLabel]);
 
   // Sync remote draft updates via SSE without overwriting recent local edits or changing currentIdx
   useEffect(() => {
-    if (!team.stage1Draft) return;
+    if (!remoteDraft) return;
     const now = Date.now();
     setAnswers((prev) => {
       const next = { ...prev };
       let changed = false;
-      for (const [qId, remoteVal] of Object.entries(team.stage1Draft || {})) {
+      for (const [qId, remoteVal] of Object.entries(remoteDraft || {})) {
         if (qId in dirtyAnswersRef.current) continue;
         if (now - (localEditAtRef.current[qId] || 0) < 5000) continue;
         if (next[qId] !== remoteVal) {
@@ -165,7 +203,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
       }
       return changed ? next : prev;
     });
-  }, [team.stage1Draft]);
+  }, [remoteDraft]);
 
   const flushDirtyDrafts = useCallback(
     async (keepalive = false) => {
@@ -182,7 +220,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
       const snapshot = { ...pending };
       setSaveStatus('saving');
       try {
-        const res = await fetch('/api/stages/1/draft', {
+        const res = await fetch(`/api/stages/${stage}/draft`, {
           method: 'POST',
           keepalive,
           headers: {
@@ -215,7 +253,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
         }
       }
     },
-    [participantToken]
+    [participantToken, stage]
   );
 
   const handleSubmitStage1 = useCallback(
@@ -233,7 +271,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
       setSubmitting(true);
       setError(null);
       try {
-        const res = await fetch('/api/stages/1/submit', {
+        const res = await fetch(`/api/stages/${stage}/submit`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -243,7 +281,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
         });
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error || 'Failed to submit Stage 1.');
+          throw new Error(data.error || `Failed to submit ${stageLabel}.`);
         }
         dirtyAnswersRef.current = {};
         setSaveStatus('saved');
@@ -257,7 +295,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
         setSubmitting(false);
       }
     },
-    [onStageSubmitted, participantToken, submitting]
+    [onStageSubmitted, participantToken, stage, stageLabel, submitting]
   );
 
   const submitRef = useRef(handleSubmitStage1);
@@ -346,7 +384,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <span className="font-display text-sm sm:text-base font-bold uppercase tracking-widest text-[#4ADE80] truncate">
-              Stage 01 · Cyber &amp; Networks
+              {isS2 ? 'Stage 02 · Cyber Code Breaker (C)' : 'Stage 01 · Cyber & Networks'}
             </span>
             <span className="hidden sm:inline-block text-xs font-mono text-[#9FB0A6] bg-[#050806] border border-[#22C55E]/25 px-2.5 py-0.5 rounded truncate">
               {team.teamName} ({team.teamCode})
@@ -486,7 +524,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
             className="w-full py-2.5 px-4 bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-60 text-[#050806] font-bold text-sm rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <Send className="w-4 h-4" />
-            <span>{submitting ? 'Sealing Stage 1...' : 'Submit Stage 1'}</span>
+            <span>{submitting ? `Sealing ${stageLabel}...` : `Submit ${stageLabel}`}</span>
           </button>
         </aside>
 
@@ -501,7 +539,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
 
           {loading ? (
             <div className="py-16 text-center text-sm font-mono text-[#9FB0A6]">
-              Decrypting Stage 01 MCQ Payload...
+              {isS2 ? 'Decrypting Stage 02 Code Payload...' : 'Decrypting Stage 01 MCQ Payload...'}
             </div>
           ) : currentQuestion ? (
             <>
@@ -530,6 +568,8 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
               <h2 className="text-xl sm:text-2xl font-semibold text-[#F1F5F2] leading-snug">
                 {currentQuestion.prompt}
               </h2>
+
+              {currentQuestion.code && <CodeBlock code={currentQuestion.code} />}
 
               <div className="space-y-3 pt-1">
                 {currentQuestion.options.map((opt, optIdx) => {

@@ -15,14 +15,15 @@ import {
 } from './shared';
 
 export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, confirm, serverOffsetMs }) => {
-  const { eventConfig: cfg, teams, results, questions, challenges } = snap;
+  const { eventConfig: cfg, teams, results, questions } = snap;
   const [cutoffInput, setCutoffInput] = useState(String(cfg.stage1CutoffScore ?? 100));
   useEffect(() => setCutoffInput(String(cfg.stage1CutoffScore ?? 100)), [cfg.stage1CutoffScore]);
 
-  const activeQ = questions.filter((q) => q.isActive);
-  const activeC = challenges.filter((c) => c.isActive);
+  // Stage 1 quiz and Stage 2 code MCQs share one question bank, split by `stage`.
+  const activeQ = questions.filter((q) => q.isActive && q.stage !== 2);
+  const activeS2 = questions.filter((q) => q.isActive && q.stage === 2);
   const s1Max = activeQ.reduce((a, q) => a + q.points, 0);
-  const s2Max = activeC.reduce((a, c) => a + c.points, 0);
+  const s2Max = activeS2.reduce((a, q) => a + q.points, 0);
   const maxStrikes = cfg.maxStrikes ?? 3;
   const online = snap.onlineByStage ?? { waiting: 0, stage1: 0, stage2: 0, total: 0 };
 
@@ -111,8 +112,8 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
     {
       key: 'stage2',
       step: '03',
-      title: 'Start Stage 2 · Programs',
-      desc: `${activeC.length} programs · ${Math.round(cfg.stage2DurationSec / 60)} min · qualified only`,
+      title: 'Start Stage 2 · Code Breaker',
+      desc: `${activeS2.length} code questions · ${Math.round(cfg.stage2DurationSec / 60)} min · qualified only`,
       icon: Play,
       active: cfg.phase === 'stage2',
       disabled: cfg.phase !== 'stage1_ended',
@@ -123,8 +124,8 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
             : 'Finalize Stage 1 first'
           : undefined,
       onClick: () => {
-        if (activeC.length === 0) {
-          fail(new Error('Add at least one active program first.'));
+        if (activeS2.length === 0) {
+          fail(new Error('Add at least one active Stage 2 question first.'));
           return;
         }
         void run('/api/admin/stage2/start', {}, 'Stage 2 started for qualified squads.');
@@ -134,7 +135,7 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       key: 'completed',
       step: '04',
       title: 'End Stage 2',
-      desc: 'Seal and grade all code, finish event',
+      desc: 'Seal and grade all answers, finish event',
       icon: Flag,
       active: cfg.phase === 'completed',
       disabled: cfg.phase !== 'stage2',
@@ -142,10 +143,10 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       onClick: () =>
         confirm({
           title: 'End Stage 2 and finish the event?',
-          description: 'All open program sessions are sealed and graded on the server. Squads move to the completion screen.',
+          description: 'All open Stage 2 answer sheets are sealed and graded on the server. Squads move to the completion screen.',
           confirmLabel: 'End Stage 2',
           danger: true,
-          onConfirm: () => run('/api/admin/stage2/end', {}, 'Stage 2 ended. All code graded.'),
+          onConfirm: () => run('/api/admin/stage2/end', {}, 'Stage 2 ended. All answers graded.'),
         }),
     },
   ];
@@ -312,7 +313,7 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                 confirm({
                   title: 'Reset the event (keep squads)?',
                   description:
-                    'Clears every answer, program, score, strike and result, and goes back to the waiting room. Registered squads stay so they can play again.',
+                    'Clears every answer, score, strike and result, and goes back to the waiting room. Registered squads stay so they can play again.',
                   confirmLabel: 'Reset scores',
                   danger: true,
                   onConfirm: () => run('/api/admin/reset', { removeTeams: false }, 'Event reset. Squads kept.'),
@@ -328,7 +329,7 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                 confirm({
                   title: 'Wipe everything for a new event?',
                   description:
-                    'Deletes ALL squads, answers, programs submitted and results. Questions, programs and settings stay. This cannot be undone.',
+                    'Deletes ALL squads, answers and results. Questions and settings stay. This cannot be undone.',
                   confirmLabel: 'Wipe all squads',
                   danger: true,
                   onConfirm: () => run('/api/admin/reset', { removeTeams: true }, 'All squads and results removed.'),

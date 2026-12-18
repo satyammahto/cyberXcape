@@ -4,7 +4,6 @@ import { LandingView } from './components/LandingView';
 import { WaitingRoomView } from './components/WaitingRoomView';
 import { VaultTransitionOverlay } from './components/VaultTransitionOverlay';
 import { Stage1Terminal } from './components/Stage1Terminal';
-import { Stage2Terminal } from './components/Stage2Terminal';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import type {
   BrandingConfigDoc,
@@ -295,6 +294,8 @@ export default function App() {
 
       {route === 'stage1' && team && (
         <Stage1Terminal
+          key="stage1"
+          stage={1}
           participantToken={participantToken || ''}
           team={team}
           eventConfig={eventConfig}
@@ -305,7 +306,9 @@ export default function App() {
       )}
 
       {route === 'stage2' && team && (
-        <Stage2Terminal
+        <Stage1Terminal
+          key="stage2"
+          stage={2}
           participantToken={participantToken || ''}
           team={team}
           eventConfig={eventConfig}

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Eye, KeyRound, Play, Search, Trash2, X, XCircle } from 'lucide-react';
-import type { QualificationStatus, TeamDetail } from '../../types/cyberxcape';
+import { CheckCircle2, Eye, KeyRound, Search, Trash2, X, XCircle } from 'lucide-react';
+import type { QualificationStatus, TeamDetail, TeamStage1AnswerDetail } from '../../types/cyberxcape';
 import {
   type AdminTabProps,
   Badge,
@@ -53,7 +53,7 @@ export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fa
     <div className="space-y-5">
       <Panel
         title={`Participants (${teams.length})`}
-        subtitle="Admit, pause, qualify or disqualify squads. Open a squad to see every answer and program."
+        subtitle="Admit, pause, qualify or disqualify squads. Open a squad to see every Stage 1 and Stage 2 answer."
         padded={false}
         actions={
           <>
@@ -101,7 +101,7 @@ export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fa
                 {shown.map((t) => {
                   const isDq = t.qualificationStatus === 'DISQUALIFIED' || t.strikeCount >= maxStrikes;
                   const answered = Object.keys(t.stage1Draft || {}).length;
-                  const coded = Object.values(t.stage2Draft || {}).filter((c) => c.trim()).length;
+                  const coded = Object.keys(t.stage2Answers || {}).length;
                   return (
                     <tr key={t.teamCode} className="hover:bg-[#0C1711]">
                       <td className="px-4 py-3">
@@ -130,7 +130,7 @@ export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fa
                         {t.stage2SubmittedAtMs ? (
                           <span className="text-[#86EFAC]">{t.stage2Score ?? 0} pts</span>
                         ) : coded > 0 ? (
-                          `${coded} edited`
+                          `${coded} answered`
                         ) : (
                           '-'
                         )}
@@ -299,8 +299,6 @@ const TeamDrawer: React.FC<{
 
   const team = detail?.team;
   const result = detail?.result;
-  const answered = detail?.stage1.filter((a) => a.selectedIndex !== null).length ?? 0;
-  const correct = detail?.stage1.filter((a) => a.isCorrect).length ?? 0;
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-[#050806]/70 backdrop-blur-sm" onClick={onClose}>
@@ -357,85 +355,8 @@ const TeamDrawer: React.FC<{
               />
             </div>
 
-            <section>
-              <h3 className="font-display text-lg font-bold uppercase mb-2">
-                Stage 1 answers <span className="text-xs font-mono text-[#9FB0A6]">({correct} correct of {answered} answered)</span>
-              </h3>
-              <ol className="space-y-2">
-                {detail.stage1.map((a, i) => (
-                  <li key={a.questionId} className="p-3 rounded-lg bg-[#050806] border border-[#22C55E]/15">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="text-sm text-[#F1F5F2]">
-                        <span className="font-mono text-[#6B7C72] mr-2">Q{i + 1}</span>
-                        {a.prompt}
-                      </div>
-                      {a.selectedIndex === null ? (
-                        <span className="text-[11px] font-mono text-[#6B7C72] shrink-0">skipped</span>
-                      ) : a.isCorrect ? (
-                        <span className="text-[11px] font-mono text-[#4ADE80] shrink-0 inline-flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> +{a.pointsAwarded}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-mono text-red-300 shrink-0 inline-flex items-center gap-1">
-                          <XCircle className="w-3.5 h-3.5" /> {a.pointsAwarded}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-2 grid sm:grid-cols-2 gap-1.5 text-xs">
-                      {a.options.map((opt, oi) => (
-                        <div
-                          key={oi}
-                          className={`px-2 py-1 rounded border ${
-                            oi === a.correctIndex
-                              ? 'border-[#22C55E]/50 text-[#86EFAC]'
-                              : oi === a.selectedIndex
-                                ? 'border-red-500/50 text-red-300'
-                                : 'border-transparent text-[#9FB0A6]'
-                          }`}
-                        >
-                          {String.fromCharCode(65 + oi)}. {opt}
-                          {oi === a.selectedIndex && ' ← picked'}
-                        </div>
-                      ))}
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
-
-            <section>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="font-display text-lg font-bold uppercase">Stage 2 programs</h3>
-                <button type="button" className={btnPrimary} disabled={loading} onClick={() => void load(true)}>
-                  <Play className="w-3.5 h-3.5" /> {loading ? 'Running...' : 'Run all tests'}
-                </button>
-              </div>
-              <div className="space-y-3">
-                {detail.stage2.map((p) => (
-                  <div key={p.challengeId} className="rounded-lg bg-[#050806] border border-[#22C55E]/15">
-                    <div className="px-3 py-2 flex items-center justify-between text-sm border-b border-[#22C55E]/10">
-                      <span className="font-semibold">{p.title}</span>
-                      <span className="font-mono text-xs text-[#9FB0A6]">
-                        {p.passedCount === null ? `${p.totalCases} tests` : `${p.passedCount}/${p.totalCases} passed`}
-                      </span>
-                    </div>
-                    <pre className="p-3 text-[11px] font-mono text-[#CBD5CE] overflow-x-auto max-h-64 whitespace-pre">
-                      {p.code || '// no code written'}
-                    </pre>
-                    {p.results && (
-                      <ul className="px-3 pb-3 space-y-1 text-[11px] font-mono">
-                        {p.results.map((r, i) => (
-                          <li key={i} className={r.passed ? 'text-[#86EFAC]' : 'text-red-300'}>
-                            {r.passed ? '✓' : '✗'} {r.name} · expected {r.expected} · got {r.actual}
-                            {r.error ? ` · ${r.error}` : ''}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
+            <AnswerList title="Stage 1 answers" items={detail.stage1} />
+            <AnswerList title="Stage 2 answers · C code MCQs" items={detail.stage2Mcq || []} />
 
             <section>
               <h3 className="font-display text-lg font-bold uppercase mb-2">Proctoring log</h3>
@@ -455,6 +376,65 @@ const TeamDrawer: React.FC<{
         )}
       </aside>
     </div>
+  );
+};
+
+const AnswerList: React.FC<{ title: string; items: TeamStage1AnswerDetail[] }> = ({ title, items }) => {
+  const answeredCount = items.filter((a) => a.selectedIndex !== null).length;
+  const correctCount = items.filter((a) => a.isCorrect).length;
+  return (
+    <section>
+      <h3 className="font-display text-lg font-bold uppercase mb-2">
+        {title}{' '}
+        <span className="text-xs font-mono text-[#9FB0A6]">
+          ({correctCount} correct of {answeredCount} answered)
+        </span>
+      </h3>
+      {items.length === 0 ? (
+        <div className="text-xs text-[#9FB0A6]">No questions in this stage.</div>
+      ) : (
+        <ol className="space-y-2">
+          {items.map((a, i) => (
+            <li key={a.questionId} className="p-3 rounded-lg bg-[#050806] border border-[#22C55E]/15">
+              <div className="flex items-start justify-between gap-3">
+                <div className="text-sm text-[#F1F5F2]">
+                  <span className="font-mono text-[#6B7C72] mr-2">Q{i + 1}</span>
+                  {a.prompt}
+                </div>
+                {a.selectedIndex === null ? (
+                  <span className="text-[11px] font-mono text-[#6B7C72] shrink-0">skipped</span>
+                ) : a.isCorrect ? (
+                  <span className="text-[11px] font-mono text-[#4ADE80] shrink-0 inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> +{a.pointsAwarded}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-mono text-red-300 shrink-0 inline-flex items-center gap-1">
+                    <XCircle className="w-3.5 h-3.5" /> {a.pointsAwarded}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 grid sm:grid-cols-2 gap-1.5 text-xs">
+                {a.options.map((opt, oi) => (
+                  <div
+                    key={oi}
+                    className={`px-2 py-1 rounded border ${
+                      oi === a.correctIndex
+                        ? 'border-[#22C55E]/50 text-[#86EFAC]'
+                        : oi === a.selectedIndex
+                          ? 'border-red-500/50 text-red-300'
+                          : 'border-transparent text-[#9FB0A6]'
+                    }`}
+                  >
+                    {String.fromCharCode(65 + oi)}. {opt}
+                    {oi === a.selectedIndex && ' ← picked'}
+                  </div>
+                ))}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 };
 

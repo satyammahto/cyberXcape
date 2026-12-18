@@ -127,6 +127,10 @@ alter table public.arena_settings  add column if not exists shuffle_challenges b
 alter table public.arena_settings  add column if not exists max_strikes        integer default 3;
 alter table public.arena_questions add column if not exists lock_options       boolean not null default false;
 alter table public.arena_settings  alter column shuffle_questions set default true;
+-- Stage 2 = C debugging code MCQs (questions carry a stage and an optional code snippet)
+alter table public.arena_questions add column if not exists stage              smallint not null default 1;
+alter table public.arena_questions add column if not exists code               text;
+alter table public.arena_teams     add column if not exists stage2_answers     jsonb not null default '{}'::jsonb;
 
 -- Lock everything down: RLS on, no policies, no grants for public roles.
 alter table public.arena_settings   enable row level security;

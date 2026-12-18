@@ -23,10 +23,12 @@ import {
   type TeamMode,
 } from '../src/types/cyberxcape.ts';
 import {
-  DEFAULT_STAGE1_QUESTIONS,
+  DEFAULT_QUESTION_BANK,
   DEFAULT_STAGE2_CHALLENGES,
   activeChallenges,
   activeQuestions,
+  questionStage,
+  questionsForStage,
   getSanitizedStage1QuestionsForTeam,
   getSanitizedStage2ChallengesForTeam,
   mapStage1AnswersToDisplayed,
@@ -39,18 +41,15 @@ import {
   type ParticipantTokenPayload,
   applyAntiCheatStrike,
   buildStageResultRecord,
-  countStage2Cases,
   createSlidingWindowRateLimiter,
   evaluateTeamStage1Qualification,
   gradeStage1,
-  gradeStage2,
   isStageDeadlineExceeded,
   runJsChallengeTests,
   signHmacToken,
   signStageScore,
   sortLeaderboard,
   validateStage1Answers,
-  validateStage2CodeMap,
   verifyHmacToken,
   verifyStageScore,
 } from './engine.ts';
@@ -104,7 +103,7 @@ function createDefaultState(): PersistedState {
     },
     teams: {},
     results: {},
-    questions: cloneQuestions(DEFAULT_STAGE1_QUESTIONS),
+    questions: cloneQuestions(DEFAULT_QUESTION_BANK),
     challenges: cloneChallenges(DEFAULT_STAGE2_CHALLENGES),
   };
 }
@@ -129,6 +128,7 @@ function hydrateTeamDefaults(raw: Partial<TeamDoc>): TeamDoc {
     stage2Score: raw.stage2Score ?? null,
     stage1Draft: raw.stage1Draft || {},
     stage2Draft: raw.stage2Draft || {},
+    stage2Answers: raw.stage2Answers || {},
     createdAt: raw.createdAt || new Date().toISOString(),
   };
 }
@@ -298,6 +298,8 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
               negativePoints: q.negativePoints ?? 0,
               explanation: q.explanation ?? '',
               lockOptions: Boolean(q.lockOptions),
+              stage: questionStage(q),
+              code: typeof q.code === 'string' && q.code.length > 0 ? q.code : null,
               isActive: q.isActive ?? true,
             }))
           : def.questions,
@@ -426,13 +428,26 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     updatedAt: state.eventConfig.updatedAt,
   });
 
+  /** Stage 1 quiz questions and Stage 2 code-MCQ questions share one bank, split by `stage`. */
+  const stage1Bank = (): McqQuestionDoc[] => questionsForStage(state.questions, 1);
+  const stage2Bank = (): McqQuestionDoc[] => questionsForStage(state.questions, 2);
+  /** Number of active Stage 2 questions (stored as stage2TotalCases in results). */
+  const stage2Total = (): number => activeQuestions(stage2Bank()).length;
+
   const sanitizeTeamForParticipant = (team: TeamDoc): TeamDoc => {
     const shuffleOpts = Boolean(state.eventConfig.shuffleOptions ?? true);
     return {
       ...team,
       stage1Draft: mapStage1AnswersToDisplayed(
         team.stage1Draft || {},
-        state.questions,
+        stage1Bank(),
+        team.teamCode,
+        shuffleOpts
+      ),
+      stage2Draft: {},
+      stage2Answers: mapStage1AnswersToDisplayed(
+        team.stage2Answers || {},
+        stage2Bank(),
         team.teamCode,
         shuffleOpts
       ),
@@ -608,7 +623,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       answers,
       elapsedMs,
       state.eventConfig.stage1DurationSec,
-      state.questions,
+      stage1Bank(),
       state.eventConfig.stage1SpeedBonus ?? 150
     );
     const proof = signStageScore(1, team.teamCode, score, elapsedMs, HMAC_SECRET);
@@ -627,39 +642,29 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         proof,
       },
       undefined,
-      countStage2Cases(state.challenges)
+      stage2Total()
     );
   };
 
-  // Squads whose Stage 2 grading is running (grading is async: code runs in a sandbox process).
-  const stage2Grading = new Set<string>();
-
-  const sealStage2ForTeam = async (
+  /** Seals Stage 2 (code MCQ round): grades the answers on the server, same rules as Stage 1. */
+  const sealStage2ForTeam = (
     team: TeamDoc,
-    codeMap: Record<string, string>,
+    answers: Record<string, number>,
     nowMs: number
-  ): Promise<void> => {
+  ): void => {
     if (!team.stage1SubmittedAtMs || team.stage2SubmittedAtMs) return;
-    if (stage2Grading.has(team.teamCode)) return;
-    stage2Grading.add(team.teamCode);
     const startMs = team.stage2StartedAtMs || state.eventConfig.stage2StartedAtMs || nowMs;
     const elapsedMs = Math.max(0, nowMs - startMs);
-    let graded: Awaited<ReturnType<typeof gradeStage2>>;
-    try {
-      graded = await gradeStage2(
-        codeMap,
-        elapsedMs,
-        state.eventConfig.stage2DurationSec,
-        state.challenges,
-        state.eventConfig.stage2SpeedBonus ?? 200
-      );
-    } finally {
-      stage2Grading.delete(team.teamCode);
-    }
-    if (team.stage2SubmittedAtMs) return;
+    const graded = gradeStage1(
+      answers,
+      elapsedMs,
+      state.eventConfig.stage2DurationSec,
+      stage2Bank(),
+      state.eventConfig.stage2SpeedBonus ?? 200
+    );
     const proof = signStageScore(2, team.teamCode, graded.score, elapsedMs, HMAC_SECRET);
 
-    team.stage2Draft = codeMap;
+    team.stage2Answers = answers;
     team.stage2SubmittedAtMs = nowMs;
     team.stage2Score = graded.score;
 
@@ -682,13 +687,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       },
       {
         score: graded.score,
-        passedCount: graded.passedCount,
-        totalCases: graded.totalCases,
+        passedCount: graded.correctCount,
+        totalCases: stage2Total(),
         elapsedMs,
         submittedAtMs: nowMs,
         proof,
       },
-      countStage2Cases(state.challenges)
+      stage2Total()
     );
   };
 
@@ -1104,13 +1109,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     const shuffleQuestions = Boolean(state.eventConfig.shuffleQuestions ?? true);
     const shuffleOptions = Boolean(state.eventConfig.shuffleOptions ?? true);
     res.json({
-      questions: getSanitizedStage1QuestionsForTeam(state.questions, auth.team.teamCode, {
+      questions: getSanitizedStage1QuestionsForTeam(stage1Bank(), auth.team.teamCode, {
         shuffleQuestions,
         shuffleOptions,
       }),
       draftAnswers: mapStage1AnswersToDisplayed(
         auth.team.stage1Draft || {},
-        state.questions,
+        stage1Bank(),
         auth.team.teamCode,
         shuffleOptions
       ),
@@ -1144,7 +1149,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       incoming[body.questionId] = body.optionIndex;
     }
     if (body.answers !== undefined) {
-      const checkBatch = validateStage1Answers(body.answers, state.questions);
+      const checkBatch = validateStage1Answers(body.answers, stage1Bank());
       if (!checkBatch.ok) {
         res.status(400).json({ error: checkBatch.error });
         return;
@@ -1152,7 +1157,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       Object.assign(incoming, checkBatch.answers);
     }
 
-    const validated = validateStage1Answers(incoming, state.questions);
+    const validated = validateStage1Answers(incoming, stage1Bank());
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
       return;
@@ -1161,7 +1166,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     const shuffleOptions = Boolean(state.eventConfig.shuffleOptions ?? true);
     const originalIncoming = mapStage1AnswersToOriginal(
       validated.answers,
-      state.questions,
+      stage1Bank(),
       auth.team.teamCode,
       shuffleOptions
     );
@@ -1178,7 +1183,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       ok: true,
       draftAnswers: mapStage1AnswersToDisplayed(
         nextDraft,
-        state.questions,
+        stage1Bank(),
         auth.team.teamCode,
         shuffleOptions
       ),
@@ -1199,14 +1204,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     const body = (req.body || {}) as { answers?: unknown };
     let submittedAnswers: Record<string, number> = {};
     if (body.answers !== undefined) {
-      const validated = validateStage1Answers(body.answers, state.questions);
+      const validated = validateStage1Answers(body.answers, stage1Bank());
       if (!validated.ok) {
         res.status(400).json({ error: validated.error });
         return;
       }
       submittedAnswers = mapStage1AnswersToOriginal(
         validated.answers,
-        state.questions,
+        stage1Bank(),
         team.teamCode,
         Boolean(state.eventConfig.shuffleOptions ?? true)
       );
@@ -1224,7 +1229,8 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     res.json({ ok: true, team: sanitizeTeamForParticipant(team) });
   });
 
-  app.get('/api/stages/2/challenges', (req, res) => {
+  // ---- Stage 2: C debugging code MCQs (same engine as Stage 1, separate question set) ----
+  app.get('/api/stages/2/questions', (req, res) => {
     const auth = requireParticipant(req, res);
     if (!auth) return;
     if (!assertStage2Allowed(auth.team, res)) return;
@@ -1235,13 +1241,19 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       broadcastTeamState(auth.team.teamCode);
       broadcastAdminState();
     }
+    const shuffleQuestions = Boolean(state.eventConfig.shuffleChallenges ?? true);
+    const shuffleOptions = Boolean(state.eventConfig.shuffleOptions ?? true);
     res.json({
-      challenges: getSanitizedStage2ChallengesForTeam(
-        state.challenges,
+      questions: getSanitizedStage1QuestionsForTeam(stage2Bank(), auth.team.teamCode, {
+        shuffleQuestions,
+        shuffleOptions,
+      }),
+      draftAnswers: mapStage1AnswersToDisplayed(
+        auth.team.stage2Answers || {},
+        stage2Bank(),
         auth.team.teamCode,
-        Boolean(state.eventConfig.shuffleChallenges ?? true)
+        shuffleOptions
       ),
-      draftCode: auth.team.stage2Draft || {},
       stageStartedAtMs: auth.team.stage2StartedAtMs,
       durationSec: state.eventConfig.stage2DurationSec,
       serverNowMs: Date.now(),
@@ -1258,74 +1270,62 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
 
     const body = (req.body || {}) as {
-      challengeId?: unknown;
-      code?: unknown;
-      codeMap?: unknown;
+      questionId?: unknown;
+      optionIndex?: unknown;
+      answers?: unknown;
     };
 
     const incoming: Record<string, unknown> = {};
-    if (body.challengeId !== undefined || body.code !== undefined) {
-      if (typeof body.challengeId !== 'string') {
-        res.status(400).json({ error: 'Invalid Stage 2 challengeId.' });
+    if (body.questionId !== undefined || body.optionIndex !== undefined) {
+      if (typeof body.questionId !== 'string') {
+        res.status(400).json({ error: 'Invalid Stage 2 questionId.' });
         return;
       }
-      incoming[body.challengeId] = body.code;
+      incoming[body.questionId] = body.optionIndex;
     }
-    if (body.codeMap !== undefined) {
-      const checkBatch = validateStage2CodeMap(body.codeMap, undefined, state.challenges);
+    if (body.answers !== undefined) {
+      const checkBatch = validateStage1Answers(body.answers, stage2Bank());
       if (!checkBatch.ok) {
         res.status(400).json({ error: checkBatch.error });
         return;
       }
-      Object.assign(incoming, checkBatch.codeMap);
+      Object.assign(incoming, checkBatch.answers);
     }
 
-    const validated = validateStage2CodeMap(incoming, undefined, state.challenges);
+    const validated = validateStage1Answers(incoming, stage2Bank());
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
       return;
     }
 
-    const nextDraft: Record<string, string> = {
-      ...(auth.team.stage2Draft || {}),
-      ...validated.codeMap,
+    const shuffleOptions = Boolean(state.eventConfig.shuffleOptions ?? true);
+    const originalIncoming = mapStage1AnswersToOriginal(
+      validated.answers,
+      stage2Bank(),
+      auth.team.teamCode,
+      shuffleOptions
+    );
+
+    const nextDraft: Record<string, number> = {
+      ...(auth.team.stage2Answers || {}),
+      ...originalIncoming,
     };
 
-    auth.team.stage2Draft = nextDraft;
+    auth.team.stage2Answers = nextDraft;
     schedulePersistState();
     broadcastTeamState(auth.team.teamCode);
-    res.json({ ok: true, draftCode: nextDraft });
+    res.json({
+      ok: true,
+      draftAnswers: mapStage1AnswersToDisplayed(
+        nextDraft,
+        stage2Bank(),
+        auth.team.teamCode,
+        shuffleOptions
+      ),
+    });
   });
 
-  const testRateLimiter = createSlidingWindowRateLimiter({ maxAttempts: 30, windowMs: 60_000 });
-
-  app.post('/api/stages/2/test', async (req, res, next) => {
-    try {
-      const auth = requireParticipant(req, res);
-      if (!auth) return;
-      if (!assertStage2Allowed(auth.team, res)) return;
-      const rate = testRateLimiter.check(auth.team.teamCode);
-      if (!rate.allowed) {
-        res.setHeader('Retry-After', String(rate.retryAfterSec));
-        res.status(429).json({ error: `Too many test runs. Try again in ${rate.retryAfterSec}s.` });
-        return;
-      }
-
-      const body = (req.body || {}) as { challengeId?: string; code?: string };
-      const challenge = activeChallenges(state.challenges).find((c) => c.id === body.challengeId);
-      if (!challenge) {
-        res.status(404).json({ error: 'Challenge not found.' });
-        return;
-      }
-      const outcome = await runJsChallengeTests(challenge, String(body.code || ''), true);
-      res.json(outcome);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.post('/api/stages/2/submit', async (req, res, next) => {
-    try {
+  app.post('/api/stages/2/submit', (req, res) => {
     const auth = requireParticipant(req, res);
     if (!auth) return;
     if (!assertStage2Allowed(auth.team, res)) return;
@@ -1335,39 +1335,33 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       res.json({ ok: true, alreadySubmitted: true, team: sanitizeTeamForParticipant(team) });
       return;
     }
-    if (stage2Grading.has(team.teamCode)) {
-      res.status(202).json({
-        ok: true,
-        grading: true,
-        team: sanitizeTeamForParticipant(team),
-      });
-      return;
-    }
 
-    const body = (req.body || {}) as { codeMap?: unknown };
-    let submittedCode: Record<string, string> = {};
-    if (body.codeMap !== undefined) {
-      const validated = validateStage2CodeMap(body.codeMap, undefined, state.challenges);
+    const body = (req.body || {}) as { answers?: unknown };
+    let submittedAnswers: Record<string, number> = {};
+    if (body.answers !== undefined) {
+      const validated = validateStage1Answers(body.answers, stage2Bank());
       if (!validated.ok) {
         res.status(400).json({ error: validated.error });
         return;
       }
-      submittedCode = validated.codeMap;
+      submittedAnswers = mapStage1AnswersToOriginal(
+        validated.answers,
+        stage2Bank(),
+        team.teamCode,
+        Boolean(state.eventConfig.shuffleOptions ?? true)
+      );
     }
 
-    const mergedCode: Record<string, string> = {
-      ...(team.stage2Draft || {}),
-      ...submittedCode,
+    const mergedAnswers: Record<string, number> = {
+      ...(team.stage2Answers || {}),
+      ...submittedAnswers,
     };
 
-    await sealStage2ForTeam(team, mergedCode, Date.now());
+    sealStage2ForTeam(team, mergedAnswers, Date.now());
     persistState();
     broadcastTeamState(team.teamCode);
     broadcastAdminState();
     res.json({ ok: true, team: sanitizeTeamForParticipant(team) });
-    } catch (err) {
-      next(err);
-    }
   });
 
   // ---- Admin Routes (Admin ID + Password Auth) ----
@@ -1639,6 +1633,10 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       });
       return;
     }
+    if (stage2Total() === 0) {
+      res.status(409).json({ error: 'Add at least one active Stage 2 question first.' });
+      return;
+    }
 
     const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
@@ -1679,20 +1677,18 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     state.eventConfig.updatedAt = new Date(nowMs).toISOString();
     broadcastAll();
 
-    const pending: Promise<void>[] = [];
     for (const team of Object.values(state.teams)) {
       if (
         team.qualificationStatus === 'QUALIFIED' &&
         team.strikeCount < maxStrikes &&
         team.stage1SubmittedAtMs &&
         !team.stage2SubmittedAtMs &&
-        team.stage2Draft &&
-        Object.keys(team.stage2Draft).length > 0
+        team.stage2Answers &&
+        Object.keys(team.stage2Answers).length > 0
       ) {
-        pending.push(sealStage2ForTeam(team, team.stage2Draft, nowMs));
+        sealStage2ForTeam(team, team.stage2Answers, nowMs);
       }
     }
-    await Promise.all(pending);
 
     persistState();
     broadcastAll();
@@ -1764,7 +1760,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       }
 
       let regradedCount = 0;
-      const totalCasesDefault = countStage2Cases(state.challenges);
+      const totalCasesDefault = stage2Total();
 
       if (body.stage === 1) {
         for (const team of Object.values(state.teams)) {
@@ -1776,7 +1772,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
             team.stage1Draft || {},
             elapsedMs,
             state.eventConfig.stage1DurationSec,
-            state.questions,
+            stage1Bank(),
             state.eventConfig.stage1SpeedBonus ?? 150
           );
           const proof = signStageScore(1, team.teamCode, score, elapsedMs, HMAC_SECRET);
@@ -1813,11 +1809,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
           const existing = state.results[team.teamCode];
           const startMs = team.stage2StartedAtMs || state.eventConfig.stage2StartedAtMs || team.stage2SubmittedAtMs;
           const elapsedMs = existing?.stage2ElapsedMs ?? Math.max(0, team.stage2SubmittedAtMs - startMs);
-          const graded = await gradeStage2(
-            team.stage2Draft || {},
+          const graded = gradeStage1(
+            team.stage2Answers || {},
             elapsedMs,
             state.eventConfig.stage2DurationSec,
-            state.challenges,
+            stage2Bank(),
             state.eventConfig.stage2SpeedBonus ?? 200
           );
           const proof = signStageScore(2, team.teamCode, graded.score, elapsedMs, HMAC_SECRET);
@@ -1840,8 +1836,8 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
             },
             {
               score: graded.score,
-              passedCount: graded.passedCount,
-              totalCases: graded.totalCases,
+              passedCount: graded.correctCount,
+              totalCases: totalCasesDefault,
               elapsedMs,
               submittedAtMs: team.stage2SubmittedAtMs,
               proof,
@@ -1936,6 +1932,18 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         negativePoints: clampInt(raw.negativePoints, 0, 10_000, 0),
         explanation: str(raw.explanation, 2000),
         lockOptions: raw.lockOptions === undefined ? Boolean(existing?.lockOptions) : Boolean(raw.lockOptions),
+        stage:
+          raw.stage === undefined
+            ? existing
+              ? questionStage(existing)
+              : 1
+            : Number(raw.stage) === 2
+              ? 2
+              : 1,
+        code:
+          raw.code === undefined
+            ? (existing?.code ?? null)
+            : str(raw.code, SCHEMA_LIMITS.questionCodeMaxLength).replace(/\r\n/g, '\n').replace(/\s+$/, '') || null,
         isActive: raw.isActive === undefined ? (existing?.isActive ?? true) : Boolean(raw.isActive),
       },
     };
@@ -1996,8 +2004,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   };
 
   const bankLockedReason = (kind: 'question' | 'challenge'): string | null => {
-    if (kind === 'question' && state.eventConfig.phase === 'stage1') {
-      return 'Stage 1 is live. You can edit text, but adding, removing or (de)activating questions must wait until it ends.';
+    if (kind === 'question' && (state.eventConfig.phase === 'stage1' || state.eventConfig.phase === 'stage2')) {
+      const n = state.eventConfig.phase === 'stage1' ? 1 : 2;
+      return `Stage ${n} is live. You can edit text, but adding, removing or (de)activating questions must wait until it ends.`;
     }
     if (kind === 'challenge' && state.eventConfig.phase === 'stage2') {
       return 'Stage 2 is live. You can edit text, but adding, removing or (de)activating programs must wait until it ends.';
@@ -2029,18 +2038,19 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       res.status(409).json({ error: bankLockedReason('question') });
       return;
     }
-    if (existing && state.eventConfig.phase === 'stage1' && existing.options.length !== parsed.doc.options.length) {
-      res.status(409).json({ error: 'Stage 1 is live: you can reword options but not add or remove them.' });
+    const liveStage = state.eventConfig.phase === 'stage1' ? 1 : state.eventConfig.phase === 'stage2' ? 2 : 0;
+    if (existing && liveStage && existing.options.length !== parsed.doc.options.length) {
+      res.status(409).json({ error: `Stage ${liveStage} is live: you can reword options but not add or remove them.` });
       return;
     }
-    if (
-      existing &&
-      state.eventConfig.phase === 'stage1' &&
-      Boolean(existing.lockOptions) !== Boolean(parsed.doc.lockOptions)
-    ) {
+    if (existing && liveStage && Boolean(existing.lockOptions) !== Boolean(parsed.doc.lockOptions)) {
       res.status(409).json({
-        error: 'Stage 1 is live: cannot change option-order locking until Stage 1 ends.',
+        error: `Stage ${liveStage} is live: cannot change option-order locking until it ends.`,
       });
+      return;
+    }
+    if (existing && liveStage && questionStage(existing) !== questionStage(parsed.doc)) {
+      res.status(409).json({ error: `Stage ${liveStage} is live: cannot move a question to another stage until it ends.` });
       return;
     }
     if (existing) Object.assign(existing, parsed.doc);
@@ -2075,12 +2085,18 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       res.status(409).json({ error: locked });
       return;
     }
-    const body = (req.body || {}) as { questions?: unknown; replace?: boolean };
+    const body = (req.body || {}) as { questions?: unknown; replace?: boolean; replaceStage?: unknown };
     if (!Array.isArray(body.questions) || body.questions.length === 0) {
       res.status(400).json({ error: 'Paste a JSON array of questions.' });
       return;
     }
-    const base = body.replace ? [] : state.questions;
+    // replace = wipe the whole bank; replaceStage = wipe only that stage's questions.
+    const replaceStage = Number(body.replaceStage) === 1 ? 1 : Number(body.replaceStage) === 2 ? 2 : null;
+    const base = body.replace
+      ? []
+      : replaceStage
+        ? state.questions.filter((q) => questionStage(q) !== replaceStage)
+        : state.questions;
     if (base.length + body.questions.length > SCHEMA_LIMITS.maxQuestions) {
       res.status(400).json({ error: `At most ${SCHEMA_LIMITS.maxQuestions} questions.` });
       return;
@@ -2228,13 +2244,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (!requireAdmin(req, res)) return;
     const body = (req.body || {}) as Record<string, unknown>;
     const cfg = state.eventConfig;
-    if (cfg.phase === 'stage1') {
+    if (cfg.phase === 'stage1' || cfg.phase === 'stage2') {
+      const liveNo = cfg.phase === 'stage1' ? 1 : 2;
       if (
         'shuffleOptions' in body &&
         Boolean(body.shuffleOptions) !== Boolean(cfg.shuffleOptions ?? true)
       ) {
         res.status(409).json({
-          error: 'Cannot change option shuffling while Stage 1 is live.',
+          error: `Cannot change option shuffling while Stage ${liveNo} is live.`,
         });
         return;
       }
@@ -2243,7 +2260,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         Boolean(body.shuffleQuestions) !== Boolean(cfg.shuffleQuestions ?? true)
       ) {
         res.status(409).json({
-          error: 'Cannot change question shuffling while Stage 1 is live.',
+          error: `Cannot change question shuffling while Stage ${liveNo} is live.`,
         });
         return;
       }
@@ -2274,20 +2291,22 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     res.json({ ok: true, eventConfig: cfg });
   });
 
-  app.get('/api/admin/results/details', async (req, res, next) => {
+  app.get('/api/admin/results/details', (req, res, next) => {
     try {
       if (!requireAdmin(req, res)) return;
-      const includeStage2Cases = req.query.stage2 === '1';
       const questions = activeQuestions(state.questions);
+      const s1Questions = questions.filter((q) => questionStage(q) === 1);
       const teams = Object.values(state.teams).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      const submittedS1Teams = teams.filter((t) => Boolean(t.stage1SubmittedAtMs));
 
       const questionStats: QuestionAccuracyStat[] = questions.map((q) => {
+        const stage = questionStage(q);
         const optionCounts = Array.from({ length: q.options.length }, () => 0);
         let answeredCount = 0;
         let correctCount = 0;
-        for (const t of submittedS1Teams) {
-          const picked = t.stage1Draft?.[q.id];
+        for (const t of teams) {
+          const submitted = stage === 1 ? t.stage1SubmittedAtMs : t.stage2SubmittedAtMs;
+          if (!submitted) continue;
+          const picked = stage === 1 ? t.stage1Draft?.[q.id] : t.stage2Answers?.[q.id];
           if (typeof picked === 'number' && picked >= 0 && picked < q.options.length) {
             answeredCount += 1;
             optionCounts[picked] += 1;
@@ -2296,6 +2315,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         }
         return {
           questionId: q.id,
+          stage,
           position: q.position,
           category: q.category,
           prompt: q.prompt,
@@ -2310,7 +2330,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
       const stage1Matrix = teams.map((t) => {
         const answers: Record<string, number | null> = {};
-        for (const q of questions) {
+        for (const q of s1Questions) {
           const val = t.stage1Draft?.[q.id];
           answers[q.id] = typeof val === 'number' ? val : null;
         }
@@ -2321,45 +2341,10 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         };
       });
 
-      const stage2PerTest: AdminResultsDetailsResponse['stage2PerTest'] = [];
-      if (includeStage2Cases) {
-        const challenges = activeChallenges(state.challenges);
-        const s2Teams = teams.filter((t) => Boolean(t.stage2SubmittedAtMs));
-        for (const t of s2Teams) {
-          const codeMap = t.stage2Draft || {};
-          const startMs = t.stage2StartedAtMs || state.eventConfig.stage2StartedAtMs || t.stage2SubmittedAtMs!;
-          const elapsedMs = Math.max(0, (t.stage2SubmittedAtMs || 0) - startMs);
-          const graded = await gradeStage2(
-            codeMap,
-            elapsedMs,
-            state.eventConfig.stage2DurationSec,
-            state.challenges,
-            state.eventConfig.stage2SpeedBonus ?? 200
-          );
-          for (const ch of challenges) {
-            const out = graded.perChallenge[ch.id];
-            if (!out) continue;
-            for (const cRes of out.results) {
-              stage2PerTest.push({
-                teamCode: t.teamCode,
-                teamName: t.teamName,
-                challengeId: ch.id,
-                challengeTitle: ch.title,
-                caseName: cRes.name,
-                passed: cRes.passed,
-                expected: cRes.expected,
-                actual: cRes.actual,
-                error: cRes.error,
-              });
-            }
-          }
-        }
-      }
-
       const payload: AdminResultsDetailsResponse = {
         questionStats,
         stage1Matrix,
-        stage2PerTest,
+        stage2PerTest: [],
       };
       res.json(payload);
     } catch (err) {
@@ -2376,38 +2361,26 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         res.status(404).json({ error: 'Squad not found.' });
         return;
       }
-      const answers = team.stage1Draft || {};
-      const stage1 = activeQuestions(state.questions).map((q) => {
-        const picked = answers[q.id];
-        const selectedIndex = typeof picked === 'number' ? picked : null;
-        const isCorrect = selectedIndex === q.correctIndex;
-        return {
-          questionId: q.id,
-          position: q.position,
-          prompt: q.prompt,
-          options: q.options,
-          selectedIndex,
-          correctIndex: q.correctIndex,
-          isCorrect,
-          pointsAwarded: selectedIndex === null ? 0 : isCorrect ? q.points : -Math.max(0, q.negativePoints || 0),
-        };
-      });
+      const describe = (bank: McqQuestionDoc[], answers: Record<string, number>) =>
+        activeQuestions(bank).map((q) => {
+          const picked = answers[q.id];
+          const selectedIndex = typeof picked === 'number' ? picked : null;
+          const isCorrect = selectedIndex === q.correctIndex;
+          return {
+            questionId: q.id,
+            position: q.position,
+            prompt: q.prompt,
+            options: q.options,
+            selectedIndex,
+            correctIndex: q.correctIndex,
+            isCorrect,
+            pointsAwarded: selectedIndex === null ? 0 : isCorrect ? q.points : -Math.max(0, q.negativePoints || 0),
+          };
+        });
+      const stage1 = describe(stage1Bank(), team.stage1Draft || {});
+      const stage2Mcq = describe(stage2Bank(), team.stage2Answers || {});
 
-      const codeMap = team.stage2Draft || {};
-      const runCode = req.query.run === '1';
-      const challenges = activeChallenges(state.challenges);
-      const stage2 = await Promise.all(
-        challenges.map(async (c) => {
-          const code = codeMap[c.id] || '';
-          if (!runCode || !code) {
-            return { challengeId: c.id, title: c.title, code, passedCount: null, totalCases: c.cases.length, results: null };
-          }
-          const out = await runJsChallengeTests(c, code, false);
-          return { challengeId: c.id, title: c.title, code, passedCount: out.passedCount, totalCases: out.totalCases, results: out.results };
-        })
-      );
-
-      const detail: TeamDetail = { team, result: state.results[team.teamCode] || null, stage1, stage2 };
+      const detail: TeamDetail = { team, result: state.results[team.teamCode] || null, stage1, stage2: [], stage2Mcq };
       res.json(detail);
     } catch (err) {
       next(err);
@@ -2466,6 +2439,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
           stage2Score: null,
           stage1Draft: {},
           stage2Draft: {},
+          stage2Answers: {},
         } satisfies Partial<TeamDoc>);
       }
     }

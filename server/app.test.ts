@@ -83,11 +83,11 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     assert.equal(startS1.status, 200);
     assert.equal(startS1.data.eventConfig.phase, 'stage1');
 
-    // 3. Squad A answers Q1 (looking up displayed index of correct answer 'Network Layer (Layer 3)') & submits Stage 1
+    // 3. Squad A answers Q1 (looking up displayed index of correct answer 'R!ver_74#Cloud') & submits Stage 1
     const qA = await apiJson(baseUrl, '/api/stages/1/questions', { token: tokenA });
     assert.equal(qA.status, 200);
     const q1Item = qA.data.questions.find((q: { id: string }) => q.id === 'q1');
-    const q1DisplayedIdx = q1Item.options.indexOf('Network Layer (Layer 3)');
+    const q1DisplayedIdx = q1Item.options.indexOf('R!ver_74#Cloud');
     const subA = await apiJson(baseUrl, '/api/stages/1/submit', {
       method: 'POST',
       token: tokenA,
@@ -155,7 +155,7 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     assert.equal(sessC.data.team.qualificationStatus, 'DISQUALIFIED');
 
     // Cannot enter Stage 2 before Admin starts Stage 2
-    const earlyS2 = await apiJson(baseUrl, '/api/stages/2/challenges', { token: tokenA });
+    const earlyS2 = await apiJson(baseUrl, '/api/stages/2/questions', { token: tokenA });
     assert.equal(earlyS2.status, 403);
 
     // 7. Admin starts Stage 2 -> ONLY Qualified Squad A allowed
@@ -165,24 +165,29 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     });
     assert.equal(startS2.status, 200);
 
-    const s2A = await apiJson(baseUrl, '/api/stages/2/challenges', { token: tokenA });
+    const s2A = await apiJson(baseUrl, '/api/stages/2/questions', { token: tokenA });
     assert.equal(s2A.status, 200);
-    const s2B = await apiJson(baseUrl, '/api/stages/2/challenges', { token: tokenB });
+    // Stage 2 serves only the code MCQs, with code but never the answer
+    assert.equal(s2A.data.questions.length, 20);
+    assert.ok(s2A.data.questions.every((q: { id: string; code?: string }) => q.id.startsWith('s2q') && Boolean(q.code)));
+    assert.ok(s2A.data.questions.every((q: Record<string, unknown>) => !('correctIndex' in q) && !('explanation' in q)));
+    const s2q1 = s2A.data.questions.find((q: { id: string }) => q.id === 's2q1');
+    const s2q1Correct = s2q1.options.findIndex((o: string) => o.startsWith('A semicolon is missing'));
+    assert.ok(s2q1Correct >= 0);
+    const s2B = await apiJson(baseUrl, '/api/stages/2/questions', { token: tokenB });
     assert.equal(s2B.status, 403);
-    const s2C = await apiJson(baseUrl, '/api/stages/2/challenges', { token: tokenC });
+    const s2C = await apiJson(baseUrl, '/api/stages/2/questions', { token: tokenC });
     assert.equal(s2C.status, 403);
 
     // Squad A submits Stage 2
     const subS2A = await apiJson(baseUrl, '/api/stages/2/submit', {
       method: 'POST',
       token: tokenA,
-      body: {
-        codeMap: {
-          c1: 'function verifyTokenWindow(i,n,t){return Number.isFinite(i)&&Number.isFinite(n)&&Number.isFinite(t)&&t>0&&n>=i&&(n-i)<t;}',
-        },
-      },
+      body: { answers: { s2q1: s2q1Correct } },
     });
     assert.equal(subS2A.status, 200);
+    assert.ok(subS2A.data.team.stage2SubmittedAtMs);
+    assert.ok(subS2A.data.team.stage2Score >= 80);
 
     // 8. Admin ends Stage 2 -> checks roster strikes & leaderboard
     const endS2 = await apiJson(baseUrl, '/api/admin/stage2/end', {
@@ -310,6 +315,14 @@ test('Draft endpoints reject bogus keys/floods and server enforces stage deadlin
     });
     assert.equal(bogus.status, 400);
 
+    // A Stage 2 question id is not a valid Stage 1 answer key
+    const crossStage = await apiJson(baseUrl, '/api/stages/1/draft', {
+      method: 'POST',
+      token,
+      body: { questionId: 's2q1', optionIndex: 0 },
+    });
+    assert.equal(crossStage.status, 400);
+
     const floodAnswers: Record<string, number> = {};
     for (let i = 0; i < 5001; i += 1) floodAnswers[`bogus_${i}`] = 0;
     const flood = await apiJson(baseUrl, '/api/stages/1/draft', {
@@ -350,7 +363,9 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
       body: { adminId: 'TESTADMIN', password: 'testpassword123' },
     });
     const admin = login.data.token as string;
-    assert.equal(login.data.snapshot.questions.length, 15);
+    // Default bank: 20 Stage 1 quiz questions + 20 Stage 2 C code MCQs
+    assert.equal(login.data.snapshot.questions.length, 40);
+    assert.equal(login.data.snapshot.questions.filter((q: { stage?: number }) => q.stage === 2).length, 20);
     assert.equal(login.data.snapshot.challenges.length, 4);
 
     // Settings: shrink the arena to 1 squad, rename the access code
@@ -377,6 +392,24 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
     });
     assert.equal(added.status, 200);
     const newQ = added.data.question.id as string;
+    assert.equal(added.data.question.stage, 1);
+
+    // Add a Stage 2 code question; code keeps its newlines and indentation
+    const addedS2 = await apiJson(baseUrl, '/api/admin/questions', {
+      method: 'POST',
+      token: admin,
+      body: {
+        stage: 2,
+        prompt: 'What does this print?',
+        code: 'int main(void) {\r\n    printf("%d", 7 / 2);\r\n}\n\n',
+        options: ['3', '3.5', '4', 'Error'],
+        correctIndex: 0,
+      },
+    });
+    assert.equal(addedS2.status, 200);
+    assert.equal(addedS2.data.question.stage, 2);
+    assert.equal(addedS2.data.question.code, 'int main(void) {\n    printf("%d", 7 / 2);\n}');
+    const newS2 = addedS2.data.question.id as string;
 
     // Deactivate an original question
     const q1 = login.data.snapshot.questions[0];
@@ -429,10 +462,11 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
     });
     assert.equal(full.status, 403);
 
-    // Stage 1 serves the edited bank (15 - 1 deactivated + 1 new)
+    // Stage 1 serves the edited Stage 1 bank only (20 - 1 deactivated + 1 new), never Stage 2 questions
     await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin });
     const qs = await apiJson(baseUrl, '/api/stages/1/questions', { token });
-    assert.equal(qs.data.questions.length, 15);
+    assert.equal(qs.data.questions.length, 20);
+    assert.ok(!qs.data.questions.some((q: { id: string }) => q.id === newS2 || q.id.startsWith('s2q')));
     assert.ok(qs.data.questions.some((q: { id: string }) => q.id === newQ));
     assert.ok(!qs.data.questions.some((q: { id: string }) => q.id === q1.id));
     assert.ok(!('correctIndex' in qs.data.questions[0]));
@@ -457,7 +491,8 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
     assert.equal(row.selectedIndex, 0);
     assert.equal(row.isCorrect, false);
     assert.equal(row.pointsAwarded, -5);
-    assert.equal(detail.data.stage2.length, 5);
+    assert.equal(detail.data.stage2.length, 0);
+    assert.equal(detail.data.stage2Mcq.length, 21);
 
     // Reset keeps squads but clears progress
     const reset = await apiJson(baseUrl, '/api/admin/reset', { method: 'POST', token: admin, body: {} });
@@ -473,7 +508,8 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
 
     // Everything survived on disk
     const onDisk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.equal(onDisk.questions.length, 16);
+    assert.equal(onDisk.questions.length, 42);
+    assert.equal(onDisk.questions.find((q: { id: string }) => q.id === newS2).stage, 2);
     assert.equal(onDisk.challenges.length, 5);
     assert.equal(Object.keys(onDisk.teams).length, 0);
   } finally {
@@ -841,7 +877,7 @@ test('Stage 1 option shuffling (5 behaviors): deterministic/varied, zero leakage
   }
 });
 
-test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurrent 202 grading, and production secret fail-fast', async () => {
+test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 code MCQ grading, and production secret fail-fast', async () => {
   // Production fail-fast check
   const prevNodeEnv = process.env.NODE_ENV;
   const prevSecret = process.env.CYBERXCAPE_HMAC_SECRET;
@@ -882,8 +918,6 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurren
     });
     const admin = adminLogin.data.token as string;
     const questions = adminLogin.data.snapshot.questions;
-    const challenges = adminLogin.data.snapshot.challenges;
-
     // Disable shuffleOptions for straightforward index checks + 0 cutoff
     await apiJson(baseUrl, '/api/admin/settings', {
       method: 'POST',
@@ -901,7 +935,7 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurren
     await apiJson(baseUrl, '/api/stages/1/submit', {
       method: 'POST',
       token,
-      body: { answers: { q1: 0 } }, // originally wrong (correct is 1 -> '443')
+      body: { answers: { q1: 0 } }, // originally wrong (correct is 2 -> 'R!ver_74#Cloud')
     });
     await apiJson(baseUrl, '/api/admin/stage1/finalize', {
       method: 'POST',
@@ -930,31 +964,29 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurren
     assert.equal(q1Stat.correctCount, 1);
     assert.equal(q1Stat.accuracyPct, 100);
 
-    // Stage 2: test concurrent double-submit returns 200 & 202
+    // Stage 2 (code MCQs): concurrent double-submit is graded exactly once
     await apiJson(baseUrl, '/api/admin/stage2/start', { method: 'POST', token: admin });
-    const c1 = challenges[0];
+    const s2q1 = questions.find((q: { id: string }) => q.id === 's2q1');
+    assert.equal(s2q1.stage, 2);
     const [sub1, sub2] = await Promise.all([
-      apiJson(baseUrl, '/api/stages/2/submit', {
-        method: 'POST',
-        token,
-        body: { codeMap: { [c1.id]: c1.referenceSolution } },
-      }),
-      apiJson(baseUrl, '/api/stages/2/submit', {
-        method: 'POST',
-        token,
-        body: { codeMap: { [c1.id]: c1.referenceSolution } },
-      }),
+      apiJson(baseUrl, '/api/stages/2/submit', { method: 'POST', token, body: { answers: { s2q1: s2q1.correctIndex } } }),
+      apiJson(baseUrl, '/api/stages/2/submit', { method: 'POST', token, body: { answers: { s2q1: s2q1.correctIndex } } }),
     ]);
-    const statuses = [sub1.status, sub2.status].sort();
-    assert.deepEqual(statuses, [200, 202]);
+    assert.deepEqual([sub1.status, sub2.status], [200, 200]);
+    assert.equal([sub1, sub2].filter((r) => r.data.alreadySubmitted).length, 1);
+    assert.equal(sub1.data.team.stage2Score, s2q1.points);
+
+    // Drill-down shows the Stage 2 answer
+    const s2Detail = await apiJson(baseUrl, `/api/admin/teams/${enter.data.team.teamCode}/detail`, { token: admin });
+    assert.equal(s2Detail.data.stage2Mcq.find((d: { questionId: string }) => d.questionId === 's2q1').isCorrect, true);
 
     await apiJson(baseUrl, '/api/admin/stage2/end', { method: 'POST', token: admin });
 
-    // Edit challenge points and regrade Stage 2
-    await apiJson(baseUrl, '/api/admin/challenges', {
+    // Edit Stage 2 question points and regrade Stage 2
+    await apiJson(baseUrl, '/api/admin/questions', {
       method: 'POST',
       token: admin,
-      body: { ...c1, points: 500 },
+      body: { ...s2q1, points: 500 },
     });
     const regrade2 = await apiJson(baseUrl, '/api/admin/regrade', {
       method: 'POST',
@@ -966,6 +998,12 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurren
 
     const snap = await apiJson(baseUrl, '/api/admin/session', { token: admin });
     assert.equal(snap.data.snapshot.results[0].stage2Score, 500);
+    assert.equal(snap.data.snapshot.results[0].stage2PassedCount, 1);
+    assert.equal(snap.data.snapshot.results[0].stage2TotalCases, 20);
+    const s2Stats = await apiJson(baseUrl, '/api/admin/results/details', { token: admin });
+    const s2q1Stat = s2Stats.data.questionStats.find((x: { questionId: string }) => x.questionId === 's2q1');
+    assert.equal(s2q1Stat.stage, 2);
+    assert.equal(s2q1Stat.correctCount, 1);
     assert.equal(snap.data.snapshot.verificationMap[enter.data.team.teamCode], true);
   } finally {
     close();

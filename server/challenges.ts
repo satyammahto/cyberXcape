@@ -4,6 +4,17 @@ import type {
   SanitizedDebugChallenge,
   SanitizedMcqQuestion,
 } from '../src/types/cyberxcape.ts';
+import { DEFAULT_QUESTION_BANK } from './questionBank.ts';
+
+/** Which stage a question belongs to (questions saved before stages existed are Stage 1). */
+export function questionStage(q: Pick<McqQuestionDoc, 'stage'>): 1 | 2 {
+  return q.stage === 2 ? 2 : 1;
+}
+
+/** Questions of one stage (active and inactive). */
+export function questionsForStage(bank: McqQuestionDoc[], stage: 1 | 2): McqQuestionDoc[] {
+  return bank.filter((q) => questionStage(q) === stage);
+}
 
 /**
  * Default question bank. On first boot these are copied into the database
@@ -11,181 +22,12 @@ import type {
  * truth: add, edit, reorder or remove questions and programs there.
  */
 
-type SeedMcq = Omit<McqQuestionDoc, 'position' | 'negativePoints' | 'explanation' | 'isActive'>;
 type SeedChallenge = Omit<ChallengeDoc, 'position' | 'referenceSolution' | 'isActive'>;
 
 /** @deprecated kept for older imports; use McqQuestionDoc. */
 export type McqQuestionRecord = McqQuestionDoc;
 /** @deprecated kept for older imports; use ChallengeDoc. */
 export type DebugChallengeRecord = ChallengeDoc;
-
-const SEED_STAGE1: SeedMcq[] = [
-  {
-    id: 'q1',
-    category: 'Network Layers',
-    prompt: 'Which OSI layer is responsible for logical addressing (IP) and routing packets across networks?',
-    options: [
-      'Data Link Layer (Layer 2)',
-      'Network Layer (Layer 3)',
-      'Transport Layer (Layer 4)',
-      'Session Layer (Layer 5)',
-    ],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q2',
-    category: 'Transport Security',
-    prompt: 'Which flag combination in a TCP packet initiates a standard three-way handshake?',
-    options: ['ACK followed by FIN', 'RST followed by PSH', 'SYN -> SYN-ACK -> ACK', 'URG -> ACK -> FIN'],
-    correctIndex: 2,
-    points: 50,
-  },
-  {
-    id: 'q3',
-    category: 'Cryptography',
-    prompt: 'Why does HMAC resist length-extension attacks better than naive H(secret || message)?',
-    options: [
-      'It encrypts the message with AES-256 before hashing',
-      'It applies a nested two-pass hash with inner and outer padded keys',
-      'It replaces SHA-256 with Base64 encoding',
-      'It transmits the key inside the HTTP Authorization header',
-    ],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q4',
-    category: 'Web Security',
-    prompt: 'Which HTTP response header directive helps prevent clickjacking in modern browsers?',
-    options: [
-      'Content-Security-Policy: frame-ancestors \'none\'',
-      'Access-Control-Allow-Origin: *',
-      'Cache-Control: public, max-age=3600',
-      'X-Powered-By: Express',
-    ],
-    correctIndex: 0,
-    points: 50,
-  },
-  {
-    id: 'q5',
-    category: 'DNS & Routing',
-    prompt: 'What DNS record type maps an IPv6 address to a domain hostname?',
-    options: ['A', 'CNAME', 'AAAA', 'PTR'],
-    correctIndex: 2,
-    points: 50,
-  },
-  {
-    id: 'q6',
-    category: 'Subnetting',
-    prompt: 'How many usable host IPv4 addresses are available in a /26 subnet?',
-    options: ['30', '62', '64', '126'],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q7',
-    category: 'Authentication',
-    prompt: 'Which cookie attribute prevents client-side JavaScript from reading session tokens via document.cookie?',
-    options: ['Secure', 'HttpOnly', 'Max-Age', 'Domain'],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q8',
-    category: 'Injection Defense',
-    prompt: 'What is the primary defense against SQL injection when querying relational databases?',
-    options: [
-      'Escaping single quotes on the client side only',
-      'Using parameterized queries / prepared statements',
-      'Hiding database error stack traces only',
-      'Base64-encoding user input before concatenation',
-    ],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q9',
-    category: 'Network Defense',
-    prompt: 'Which port and protocol does DNSSEC-enabled DNS commonly use for standard queries and larger signed responses?',
-    options: ['Port 22 over TCP', 'Port 53 over UDP/TCP', 'Port 161 over UDP', 'Port 443 over ICMP'],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q10',
-    category: 'TLS & PKI',
-    prompt: 'During a TLS 1.3 handshake, what mechanism guarantees Forward Secrecy even if the server private key is later compromised?',
-    options: [
-      'Static RSA key transport',
-      'Ephemeral Diffie-Hellman (ECDHE) key exchange',
-      'MD5 certificate fingerprints',
-      'HTTP Strict-Transport-Security preloading',
-    ],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q11',
-    category: 'Access Control',
-    prompt: 'An endpoint trusts ?userId=1042 from the URL without verifying the authenticated caller owns account 1042. Which vulnerability is this?',
-    options: [
-      'Broken Object Level Authorization (IDOR)',
-      'Cross-Site Request Forgery',
-      'DNS Cache Poisoning',
-      'ARP Spoofing',
-    ],
-    correctIndex: 0,
-    points: 50,
-  },
-  {
-    id: 'q12',
-    category: 'Firewall & Filtering',
-    prompt: 'Unlike a stateless packet filter, what additional context does a stateful firewall track?',
-    options: [
-      'Only Ethernet MAC vendor prefixes',
-      'Active connection state tables across related packets',
-      'Browser localStorage values',
-      'CPU fan speeds on the gateway router',
-    ],
-    correctIndex: 1,
-    points: 50,
-  },
-  {
-    id: 'q13',
-    category: 'Password Storage',
-    prompt: 'Which algorithm family is specifically designed with configurable memory/work factors for hashing user passwords?',
-    options: ['SHA-1', 'CRC32', 'Argon2id / bcrypt', 'ECB-mode AES'],
-    correctIndex: 2,
-    points: 50,
-  },
-  {
-    id: 'q14',
-    category: 'SSRF Defense',
-    prompt: 'Why should an outbound image-fetcher validate the resolved IP address right before opening a socket instead of only checking the hostname string?',
-    options: [
-      'To mitigate DNS rebinding and encoded loopback/link-local targets (like 169.254.169.254)',
-      'Because IPv4 addresses cannot contain numbers',
-      'To bypass TLS certificate verification automatically',
-      'To compress JPEG payloads faster',
-    ],
-    correctIndex: 0,
-    points: 50,
-  },
-  {
-    id: 'q15',
-    category: 'Incident Response',
-    prompt: 'In an ARP spoofing attack on a LAN segment, what does the attacker forge to intercept traffic?',
-    options: [
-      'BGP Autonomous System numbers',
-      'Gratuitous ARP replies mapping the gateway IP to the attacker MAC address',
-      'TLS root certificates signed by a public CA',
-      'Bcrypt salt prefixes',
-    ],
-    correctIndex: 1,
-    points: 50,
-  },
-];
 
 const SEED_STAGE2: SeedChallenge[] = [
   {
@@ -300,14 +142,16 @@ const SEED_STAGE2: SeedChallenge[] = [
   },
 ];
 
-export const DEFAULT_STAGE1_QUESTIONS: McqQuestionDoc[] = SEED_STAGE1.map((q, idx) => ({
-  ...q,
-  position: idx + 1,
-  negativePoints: 0,
-  explanation: '',
-  lockOptions: false,
-  isActive: true,
-}));
+/** Whole default bank (Stage 1 quiz + Stage 2 code MCQs). */
+export { DEFAULT_QUESTION_BANK };
+/** Default Stage 1 quiz questions only. */
+export const DEFAULT_STAGE1_QUESTIONS: McqQuestionDoc[] = DEFAULT_QUESTION_BANK.filter(
+  (q) => questionStage(q) === 1
+);
+/** Default Stage 2 code-MCQ questions only. */
+export const DEFAULT_STAGE2_QUESTIONS: McqQuestionDoc[] = DEFAULT_QUESTION_BANK.filter(
+  (q) => questionStage(q) === 2
+);
 
 const SEED_SOLUTIONS: Record<string, string> = {
   c1: `function verifyTokenWindow(issuedAtMs, nowMs, ttlMs) {
@@ -456,10 +300,11 @@ export function mapStage1AnswersToDisplayed(
 export function getSanitizedStage1Questions(
   bank: McqQuestionDoc[] = DEFAULT_STAGE1_QUESTIONS
 ): SanitizedMcqQuestion[] {
-  return activeQuestions(bank).map(({ id, category, prompt, options, points }) => ({
+  return activeQuestions(bank).map(({ id, category, prompt, code, options, points }) => ({
     id,
     category,
     prompt,
+    ...(code ? { code } : {}),
     options,
     points,
   }));
@@ -480,6 +325,7 @@ export function getSanitizedStage1QuestionsForTeam(
       id: q.id,
       category: q.category,
       prompt: q.prompt,
+      ...(q.code ? { code: q.code } : {}),
       options: displayedToOriginal.map((origIdx) => q.options[origIdx]),
       points: q.points,
     };

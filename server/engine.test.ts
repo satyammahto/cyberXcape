@@ -78,8 +78,8 @@ test('Stage 1 grading calculates accuracy and speed bonus', () => {
   const fastResult = gradeStage1(allCorrect, 60_000, 1800);
   const slowResult = gradeStage1(allCorrect, 1_740_000, 1800);
 
-  assert.equal(fastResult.correctCount, 15);
-  assert.equal(slowResult.correctCount, 15);
+  assert.equal(fastResult.correctCount, 20);
+  assert.equal(slowResult.correctCount, 20);
   assert.ok(fastResult.score > slowResult.score);
 
   const zeroResult = gradeStage1({}, 10_000, 1800);

@@ -41,10 +41,10 @@ export const ResultsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, c
   const [details, setDetails] = useState<AdminResultsDetailsResponse | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [regrading, setRegrading] = useState<1 | 2 | null>(null);
-  const [exportingS2Tests, setExportingS2Tests] = useState(false);
 
   const rows = useMemo(() => rankFor(view, results), [view, results]);
-  const activeQuestions = useMemo(() => questions.filter((q) => q.isActive), [questions]);
+  // Stage 1 quiz questions only (Stage 2 code MCQs are stored in the same bank with stage = 2).
+  const activeQuestions = useMemo(() => questions.filter((q) => q.isActive && q.stage !== 2), [questions]);
   const qCount = activeQuestions.length;
 
   const loadDetails = useCallback(async () => {
@@ -68,7 +68,7 @@ export const ResultsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, c
   const exportCsv = () => {
     const header = [
       'Rank', 'Team Code', 'Team Name', 'Mode', 'Members', 'Qualification', 'Strikes',
-      'Stage 1 Score', 'Stage 1 Correct', 'Stage 1 Time (s)', 'Stage 2 Score', 'Stage 2 Tests Passed',
+      'Stage 1 Score', 'Stage 1 Correct', 'Stage 1 Time (s)', 'Stage 2 Score', 'Stage 2 Correct',
       'Stage 2 Time (s)', 'Total Score', 'Total Time (s)', 'Server Proof',
     ];
     const body = rows.map((r, i) =>
@@ -111,37 +111,10 @@ export const ResultsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, c
     }
   };
 
-  const exportStage2TestsCsv = async () => {
-    setExportingS2Tests(true);
-    try {
-      const data = await api<AdminResultsDetailsResponse>('/api/admin/results/details?stage2=1');
-      const header = ['Team Code', 'Team Name', 'Program', 'Test Case', 'Passed', 'Expected', 'Actual', 'Error'];
-      const body = data.stage2PerTest.map((r) =>
-        [
-          r.teamCode,
-          r.teamName,
-          r.challengeTitle,
-          r.caseName,
-          r.passed ? 'PASS' : 'FAIL',
-          r.expected,
-          r.actual,
-          r.error || '',
-        ]
-          .map(sanitizeCsvCell)
-          .join(',')
-      );
-      downloadText(`tech-arena-stage2-tests-${Date.now()}.csv`, [header.map(sanitizeCsvCell).join(','), ...body].join('\n'));
-    } catch (err) {
-      fail(err);
-    } finally {
-      setExportingS2Tests(false);
-    }
-  };
-
   const handleRegrade = (stage: 1 | 2) => {
     confirm({
       title: `Regrade Stage ${stage}?`,
-      description: `Recomputes Stage ${stage} scores and verification proofs for all submitted squads using the current question/program bank and duration.`,
+      description: `Recomputes Stage ${stage} scores and verification proofs for all submitted squads using the current question bank and duration.`,
       confirmLabel: `Regrade Stage ${stage}`,
       onConfirm: async () => {
         setRegrading(stage);
@@ -202,9 +175,6 @@ export const ResultsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, c
             </button>
             <button type="button" className={btnGhost} onClick={() => void exportAnswerMatrixCsv()} disabled={results.length === 0}>
               <Download className="w-3.5 h-3.5" /> Answer Matrix CSV
-            </button>
-            <button type="button" className={btnGhost} onClick={() => void exportStage2TestsCsv()} disabled={exportingS2Tests || results.length === 0}>
-              <Download className="w-3.5 h-3.5" /> {exportingS2Tests ? 'Running...' : 'Stage 2 Tests CSV'}
             </button>
           </>
         }
@@ -299,7 +269,7 @@ export const ResultsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, c
       >
         {!details || details.questionStats.length === 0 ? (
           <div className="text-xs text-[#9FB0A6]">
-            {loadingDetails ? 'Loading question accuracy...' : 'No Stage 1 question data yet.'}
+            {loadingDetails ? 'Loading question accuracy...' : 'No question data yet.'}
           </div>
         ) : (
           <div className="space-y-3">
@@ -307,7 +277,9 @@ export const ResultsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, c
               <div key={stat.questionId} className="p-3 rounded-lg bg-[#050806] border border-[#22C55E]/15 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="font-medium text-[#F1F5F2] flex-1 min-w-0">
-                    <span className="font-mono text-[#4ADE80] mr-2">Q{idx + 1}</span>
+                    <span className="font-mono text-[#4ADE80] mr-2">
+                      S{stat.stage ?? 1} · Q{idx + 1}
+                    </span>
                     <span className="text-[#9FB0A6] mr-2">[{stat.category || 'General'}]</span>
                     <span className="truncate">{stat.prompt}</span>
                   </div>

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Code2,
   FileQuestion,
   KeyRound,
   LayoutDashboard,
@@ -18,7 +17,6 @@ import { type AdminApi, type AdminSnapshot, type PendingConfirmAction, PHASE_LAB
 import { DashboardTab } from './admin/DashboardTab';
 import { ParticipantsTab } from './admin/ParticipantsTab';
 import { QuestionsTab } from './admin/QuestionsTab';
-import { ProgramsTab } from './admin/ProgramsTab';
 import { ResultsTab, WinnersTab } from './admin/ResultsTab';
 import { SettingsTab } from './admin/SettingsTab';
 
@@ -27,13 +25,12 @@ interface AdminConsoleViewProps {
   onBrandingUpdated: (branding: BrandingConfigDoc) => void;
 }
 
-type AdminTab = 'dashboard' | 'participants' | 'questions' | 'programs' | 'results' | 'winners' | 'settings';
+type AdminTab = 'dashboard' | 'participants' | 'questions' | 'results' | 'winners' | 'settings';
 
 const NAV: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'participants', label: 'Participants', icon: Users },
-  { id: 'questions', label: 'Stage 1 · Quiz', icon: FileQuestion },
-  { id: 'programs', label: 'Stage 2 · Programs', icon: Code2 },
+  { id: 'questions', label: 'Questions · Stage 1 & 2', icon: FileQuestion },
   { id: 'results', label: 'Results', icon: ListOrdered },
   { id: 'winners', label: 'Winners', icon: Trophy },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -404,9 +401,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ onBackToPubl
                 ? snap.teams.length
                 : item.id === 'questions'
                   ? snap.questions.filter((q) => q.isActive).length
-                  : item.id === 'programs'
-                    ? snap.challenges.filter((c) => c.isActive).length
-                    : null;
+                  : null;
             return (
               <button
                 key={item.id}
@@ -476,7 +471,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ onBackToPubl
           {tab === 'dashboard' && <DashboardTab {...tabProps} />}
           {tab === 'participants' && <ParticipantsTab {...tabProps} />}
           {tab === 'questions' && <QuestionsTab {...tabProps} />}
-          {tab === 'programs' && <ProgramsTab {...tabProps} />}
           {tab === 'results' && <ResultsTab {...tabProps} />}
           {tab === 'winners' && <WinnersTab {...tabProps} />}
           {tab === 'settings' && <SettingsTab {...tabProps} onBrandingUpdated={onBrandingUpdated} />}

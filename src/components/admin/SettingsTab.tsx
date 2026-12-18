@@ -110,36 +110,36 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
               </Field>
             </div>
             <div className="space-y-2">
-              <label className={`flex items-center gap-2 text-sm ${cfg.phase === 'stage1' ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'}`}>
+              <label className={`flex items-center gap-2 text-sm ${live ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'}`}>
                 <input
                   type="checkbox"
-                  disabled={cfg.phase === 'stage1'}
+                  disabled={live}
                   checked={form.shuffleQuestions}
                   onChange={(e) => set({ shuffleQuestions: e.target.checked })}
                   className="accent-[#22C55E] disabled:opacity-50"
                 />
                 Shuffle question order for each squad
               </label>
-              <label className={`flex items-center gap-2 text-sm ${cfg.phase === 'stage1' ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'}`}>
+              <label className={`flex items-center gap-2 text-sm ${live ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'}`}>
                 <input
                   type="checkbox"
-                  disabled={cfg.phase === 'stage1'}
+                  disabled={live}
                   checked={form.shuffleOptions}
                   onChange={(e) => set({ shuffleOptions: e.target.checked })}
                   className="accent-[#22C55E] disabled:opacity-50"
                 />
-                Shuffle answer options for each squad
+                Shuffle answer options for each squad (Stage 1 and Stage 2)
               </label>
-              {cfg.phase === 'stage1' && (
+              {live && (
                 <p className="text-[11px] text-amber-300/90">
-                  Shuffling toggles are locked while Stage 1 is live so open participant screens keep consistent answer mapping.
+                  Shuffling toggles are locked while a stage is live so open participant screens keep consistent answer mapping.
                 </p>
               )}
             </div>
           </fieldset>
 
           <fieldset className="p-4 rounded-lg border border-[#22C55E]/15 space-y-4">
-            <legend className="px-2 text-xs font-mono uppercase text-[#4ADE80]">Stage 2 · Programs</legend>
+            <legend className="px-2 text-xs font-mono uppercase text-[#4ADE80]">Stage 2 · C Code MCQs</legend>
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Duration (minutes)" htmlFor="s-d2">
                 <input id="s-d2" type="number" min={1} value={form.stage2DurationMin} onChange={(e) => set({ stage2DurationMin: e.target.value })} className={inputCls} />
@@ -150,7 +150,7 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
             </div>
             <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
               <input type="checkbox" checked={form.shuffleChallenges} onChange={(e) => set({ shuffleChallenges: e.target.checked })} className="accent-[#22C55E]" />
-              Shuffle program order for each squad
+              Shuffle Stage 2 question order for each squad
             </label>
           </fieldset>
 
