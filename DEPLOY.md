@@ -30,6 +30,7 @@ Set these on your Cloud Run service (or Secret Manager bindings):
 - `SUPABASE_URL` (e.g., `https://your-project.supabase.co`)
 - `SUPABASE_SERVICE_ROLE_KEY` (Supabase `service_role` / secret key; server-only)
 - `GEMINI_API_KEY` (optional — enables Gemini AI extraction for scanned/complex PDFs in **Import from PDF**)
+- `GEMINI_MODEL` (optional — defaults to `gemini-4-hydrogen`; set this to any supported Gemini model ID from your API key's model list if you want to override the PDF extraction model)
 
 > **Note:** Before deploying with Supabase, run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor (or run the `alter table ... add column if not exists` statements if upgrading an existing database).
 

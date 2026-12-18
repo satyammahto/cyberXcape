@@ -974,3 +974,173 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurren
   }
 });
 
+test('Stage 1 locks shuffleOptions, shuffleQuestions, and lockOptions with 409 while phase and stage1/start enforce guards', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-stage1-lock-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'stage1-lock-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const login = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = login.data.token as string;
+    const init = await apiJson(baseUrl, '/api/admin/session', { token: admin });
+    const q1 = init.data.snapshot.questions[0];
+
+    // Direct /api/admin/phase rejects stage1 / stage1_ended / stage2
+    for (const badPhase of ['stage1', 'stage1_ended', 'stage2']) {
+      const pRes = await apiJson(baseUrl, '/api/admin/phase', {
+        method: 'POST',
+        token: admin,
+        body: { phase: badPhase },
+      });
+      assert.equal(pRes.status, 400);
+    }
+
+    // Start Stage 1
+    assert.equal((await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin })).status, 200);
+
+    // Flipping shuffleOptions or shuffleQuestions returns 409 while Stage 1 is live
+    const flipOpt = await apiJson(baseUrl, '/api/admin/settings', {
+      method: 'POST',
+      token: admin,
+      body: { shuffleOptions: false },
+    });
+    assert.equal(flipOpt.status, 409);
+
+    const flipQ = await apiJson(baseUrl, '/api/admin/settings', {
+      method: 'POST',
+      token: admin,
+      body: { shuffleQuestions: false },
+    });
+    assert.equal(flipQ.status, 409);
+
+    // Non-locked setting (duration) with matching shuffle flags still succeeds
+    const okDuration = await apiJson(baseUrl, '/api/admin/settings', {
+      method: 'POST',
+      token: admin,
+      body: { stage1DurationMin: 25, shuffleOptions: true, shuffleQuestions: true },
+    });
+    assert.equal(okDuration.status, 200);
+    assert.equal(okDuration.data.eventConfig.stage1DurationSec, 25 * 60);
+
+    // Flipping lockOptions on an existing question while Stage 1 is live returns 409
+    const flipLock = await apiJson(baseUrl, '/api/admin/questions', {
+      method: 'POST',
+      token: admin,
+      body: { ...q1, lockOptions: !q1.lockOptions },
+    });
+    assert.equal(flipLock.status, 409);
+
+    // Jumping to completed via /api/admin/phase works and stage1/start refuses 409 without restart: true
+    const comp = await apiJson(baseUrl, '/api/admin/phase', {
+      method: 'POST',
+      token: admin,
+      body: { phase: 'completed' },
+    });
+    assert.equal(comp.status, 200);
+    assert.equal((await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin })).status, 409);
+    assert.equal(
+      (await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin, body: { restart: true } }))
+        .status,
+      200
+    );
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Hydrate backfills a 4-digit joinPin on legacy teams without a PIN and persists it', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-pin-backfill-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({
+      teams: {
+        LEG001: {
+          teamCode: 'LEG001',
+          teamName: 'LegacyDuo',
+          teamMode: 'duo',
+          memberNames: ['Alice'],
+          accessGranted: true,
+          qualificationStatus: 'PENDING',
+          disqualificationReason: null,
+          strikeCount: 0,
+          violations: [],
+          stage1Draft: {},
+          stage2Draft: {},
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
+    }),
+    'utf8'
+  );
+
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'pin-backfill-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const login = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = login.data.token as string;
+    const sess = await apiJson(baseUrl, '/api/admin/session', { token: admin });
+    const legacyTeam = sess.data.snapshot.teams.find((t: { teamCode: string }) => t.teamCode === 'LEG001');
+    assert.ok(legacyTeam);
+    assert.match(legacyTeam.joinPin, /^\d{4}$/);
+
+    // Verify persisted in state.json
+    const disk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(disk.teams.LEG001.joinPin, legacyTeam.joinPin);
+
+    // Joining without PIN is rejected; joining with backfilled PIN succeeds
+    const noPin = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'LegacyDuo', teamMode: 'duo', memberNames: ['Bob'] },
+    });
+    assert.equal(noPin.status, 403);
+
+    const withPin = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: {
+        accessCode: 'CYBER26',
+        teamName: 'LegacyDuo',
+        teamMode: 'duo',
+        memberNames: ['Bob'],
+        joinPin: legacyTeam.joinPin,
+      },
+    });
+    assert.equal(withPin.status, 200);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

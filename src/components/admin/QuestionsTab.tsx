@@ -358,15 +358,27 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
                 </button>
               )}
             </div>
-            <label className="flex items-center gap-2 text-xs text-[#CBD5CE]">
-              <input
-                type="checkbox"
-                checked={Boolean(draft.lockOptions)}
-                onChange={(e) => setDraft({ ...draft, lockOptions: e.target.checked })}
-                className="accent-[#22C55E]"
-              />
-              Lock option order (disable per-squad shuffling for options like &ldquo;All of the above&rdquo;)
-            </label>
+            <div className="space-y-1">
+              <label
+                className={`flex items-center gap-2 text-xs ${
+                  live && Boolean(draft.id) ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={live && Boolean(draft.id)}
+                  checked={Boolean(draft.lockOptions)}
+                  onChange={(e) => setDraft({ ...draft, lockOptions: e.target.checked })}
+                  className="accent-[#22C55E] disabled:opacity-50"
+                />
+                Lock option order (disable per-squad shuffling for options like &ldquo;All of the above&rdquo;)
+              </label>
+              {live && Boolean(draft.id) && (
+                <p className="text-[11px] text-amber-300/90 pl-5">
+                  Locked while Stage 1 is live so open participant screens keep consistent answer mapping.
+                </p>
+              )}
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Field label="Category" htmlFor="q-cat">
                 <input id="q-cat" value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })} className={inputCls} />

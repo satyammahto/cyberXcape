@@ -75,8 +75,13 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       desc: `${activeQ.length} questions · ${Math.round(cfg.stage1DurationSec / 60)} min`,
       icon: Play,
       active: cfg.phase === 'stage1',
-      disabled: cfg.phase === 'stage1',
-      disabledReason: cfg.phase === 'stage1' ? 'Already running (use Restart Stage 1 below)' : undefined,
+      disabled: cfg.phase === 'stage1' || cfg.phase === 'stage2' || cfg.phase === 'completed',
+      disabledReason:
+        cfg.phase === 'stage1'
+          ? 'Already running (use Restart Stage 1 below)'
+          : cfg.phase === 'stage2' || cfg.phase === 'completed'
+            ? 'Return to Waiting room first (or reset)'
+            : undefined,
       onClick: () => {
         if (activeQ.length === 0) {
           fail(new Error('Add at least one active quiz question first.'));

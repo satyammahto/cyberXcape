@@ -110,14 +110,31 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
               </Field>
             </div>
             <div className="space-y-2">
-              <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
-                <input type="checkbox" checked={form.shuffleQuestions} onChange={(e) => set({ shuffleQuestions: e.target.checked })} className="accent-[#22C55E]" />
+              <label className={`flex items-center gap-2 text-sm ${cfg.phase === 'stage1' ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'}`}>
+                <input
+                  type="checkbox"
+                  disabled={cfg.phase === 'stage1'}
+                  checked={form.shuffleQuestions}
+                  onChange={(e) => set({ shuffleQuestions: e.target.checked })}
+                  className="accent-[#22C55E] disabled:opacity-50"
+                />
                 Shuffle question order for each squad
               </label>
-              <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
-                <input type="checkbox" checked={form.shuffleOptions} onChange={(e) => set({ shuffleOptions: e.target.checked })} className="accent-[#22C55E]" />
+              <label className={`flex items-center gap-2 text-sm ${cfg.phase === 'stage1' ? 'text-[#6B7C72] cursor-not-allowed' : 'text-[#CBD5CE]'}`}>
+                <input
+                  type="checkbox"
+                  disabled={cfg.phase === 'stage1'}
+                  checked={form.shuffleOptions}
+                  onChange={(e) => set({ shuffleOptions: e.target.checked })}
+                  className="accent-[#22C55E] disabled:opacity-50"
+                />
                 Shuffle answer options for each squad
               </label>
+              {cfg.phase === 'stage1' && (
+                <p className="text-[11px] text-amber-300/90">
+                  Shuffling toggles are locked while Stage 1 is live so open participant screens keep consistent answer mapping.
+                </p>
+              )}
             </div>
           </fieldset>
 

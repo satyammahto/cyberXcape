@@ -261,13 +261,21 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   };
   let heartbeatTimer: NodeJS.Timeout | null = null;
 
+  const generateJoinPin = (): string => String(crypto.randomInt(0, 10_000)).padStart(4, '0');
+  let backfilledJoinPins = false;
+
   const hydrate = (parsed: Partial<PersistedState> | null): PersistedState => {
     const def = createDefaultState();
     if (!parsed) return def;
     const teams: Record<string, TeamDoc> = {};
     if (parsed.teams && typeof parsed.teams === 'object') {
       for (const [code, t] of Object.entries(parsed.teams)) {
-        teams[code] = hydrateTeamDefaults(t);
+        const hydrated = hydrateTeamDefaults(t);
+        if (!hydrated.joinPin) {
+          hydrated.joinPin = generateJoinPin();
+          backfilledJoinPins = true;
+        }
+        teams[code] = hydrated;
       }
     }
     const ec: Partial<EventConfigDoc> = parsed.eventConfig || {};
@@ -302,6 +310,10 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
   // File store loads synchronously (tests and local dev); Supabase loads async before `ready`.
   const state: PersistedState = hydrate(store.loadSync ? store.loadSync() : null);
+  if (backfilledJoinPins) {
+    store.save(state, { immediate: true });
+    backfilledJoinPins = false;
+  }
   let isReady = store.kind === 'file';
 
   const runHeartbeat = async () => {
@@ -326,10 +338,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     : store.load().then(async (loaded) => {
         const next = hydrate(loaded);
         Object.assign(state, next);
-        if (store instanceof SupabaseStore) {
-          // First write upserts everything (seeds default questions/programs on first boot);
-          // after that only changed rows are written.
+        if (store instanceof SupabaseStore || backfilledJoinPins) {
+          // First write upserts everything (seeds default questions/programs on first boot
+          // and persists any backfilled joinPins); after that only changed rows are written.
           store.save(state, { immediate: true });
+          backfilledJoinPins = false;
         }
         isReady = true;
         await runHeartbeat();
@@ -362,8 +375,6 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
     return state.teams[code] ? generateTeamCode() : code;
   };
-
-  const generateJoinPin = (): string => String(crypto.randomInt(0, 10_000)).padStart(4, '0');
 
   const computeVerificationMap = (): Record<string, boolean> => {
     const map: Record<string, boolean> = {};
@@ -471,7 +482,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
   };
 
-  const broadcastParticipantState = (): void => {
+  let lastParticipantBroadcastMs = 0;
+  let participantBroadcastTimer: NodeJS.Timeout | null = null;
+
+  const flushParticipantBroadcast = (): void => {
+    participantBroadcastTimer = null;
+    lastParticipantBroadcastMs = Date.now();
+    if (participantStreams.size === 0) return;
     const eventConfig = sanitizeEventConfigForParticipant();
     const cfgJson = JSON.stringify(eventConfig);
     const nowMs = Date.now();
@@ -485,6 +502,21 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         team: rawTeam ? sanitizeTeamForParticipant(rawTeam) : null,
         serverNowMs: nowMs,
       });
+    }
+  };
+
+  const broadcastParticipantState = (): void => {
+    if (participantStreams.size === 0) return;
+    const elapsed = Date.now() - lastParticipantBroadcastMs;
+    if (elapsed >= 250) {
+      if (participantBroadcastTimer) {
+        clearTimeout(participantBroadcastTimer);
+        participantBroadcastTimer = null;
+      }
+      flushParticipantBroadcast();
+    } else if (!participantBroadcastTimer) {
+      participantBroadcastTimer = setTimeout(flushParticipantBroadcast, 250 - elapsed);
+      participantBroadcastTimer.unref?.();
     }
   };
 
@@ -1522,6 +1554,15 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       });
       return;
     }
+    if (
+      (state.eventConfig.phase === 'stage2' || state.eventConfig.phase === 'completed') &&
+      !body.restart
+    ) {
+      res.status(409).json({
+        error: `Cannot start Stage 1 from ${state.eventConfig.phase} phase. Return to Waiting room first or pass restart: true.`,
+      });
+      return;
+    }
 
     const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
@@ -1665,9 +1706,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     const admin = requireAdmin(req, res);
     if (!admin) return;
     const body = (req.body || {}) as { phase?: EventPhase };
-    const validPhases: EventPhase[] = ['waiting', 'stage1', 'stage1_ended', 'stage2', 'completed'];
-    if (!body.phase || !validPhases.includes(body.phase)) {
-      res.status(400).json({ error: 'Invalid competition phase.' });
+    if (body.phase !== 'waiting' && body.phase !== 'completed') {
+      res.status(400).json({
+        error:
+          'Direct phase override only supports waiting or completed. Use the Stage 1 / Stage 2 start and finalize endpoints to run stages.',
+      });
       return;
     }
     const nowMs = Date.now();
@@ -1990,6 +2033,16 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       res.status(409).json({ error: 'Stage 1 is live: you can reword options but not add or remove them.' });
       return;
     }
+    if (
+      existing &&
+      state.eventConfig.phase === 'stage1' &&
+      Boolean(existing.lockOptions) !== Boolean(parsed.doc.lockOptions)
+    ) {
+      res.status(409).json({
+        error: 'Stage 1 is live: cannot change option-order locking until Stage 1 ends.',
+      });
+      return;
+    }
     if (existing) Object.assign(existing, parsed.doc);
     else state.questions.push(parsed.doc);
     persistState();
@@ -2175,6 +2228,35 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (!requireAdmin(req, res)) return;
     const body = (req.body || {}) as Record<string, unknown>;
     const cfg = state.eventConfig;
+    if (cfg.phase === 'stage1') {
+      if (
+        'shuffleOptions' in body &&
+        Boolean(body.shuffleOptions) !== Boolean(cfg.shuffleOptions ?? true)
+      ) {
+        res.status(409).json({
+          error: 'Cannot change option shuffling while Stage 1 is live.',
+        });
+        return;
+      }
+      if (
+        'shuffleQuestions' in body &&
+        Boolean(body.shuffleQuestions) !== Boolean(cfg.shuffleQuestions ?? true)
+      ) {
+        res.status(409).json({
+          error: 'Cannot change question shuffling while Stage 1 is live.',
+        });
+        return;
+      }
+    }
+    let nextAccessCode: string | undefined;
+    if ('accessCode' in body) {
+      const code = str(body.accessCode, SCHEMA_LIMITS.accessCodeMaxLength).trim().toUpperCase();
+      if (code.length < 4) {
+        res.status(400).json({ error: 'Access code must be at least 4 characters.' });
+        return;
+      }
+      nextAccessCode = code;
+    }
     if ('stage1DurationMin' in body) cfg.stage1DurationSec = clampInt(body.stage1DurationMin, 1, 600, 30) * 60;
     if ('stage2DurationMin' in body) cfg.stage2DurationSec = clampInt(body.stage2DurationMin, 1, 600, 45) * 60;
     if ('stage1CutoffScore' in body) cfg.stage1CutoffScore = clampInt(body.stage1CutoffScore, -100_000, 1_000_000, 100);
@@ -2185,14 +2267,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if ('maxStrikes' in body) cfg.maxStrikes = clampInt(body.maxStrikes, 1, 20, SCHEMA_LIMITS.maxStrikes);
     if ('stage1SpeedBonus' in body) cfg.stage1SpeedBonus = clampInt(body.stage1SpeedBonus, 0, 100_000, 150);
     if ('stage2SpeedBonus' in body) cfg.stage2SpeedBonus = clampInt(body.stage2SpeedBonus, 0, 100_000, 200);
-    if ('accessCode' in body) {
-      const code = str(body.accessCode, SCHEMA_LIMITS.accessCodeMaxLength).trim().toUpperCase();
-      if (code.length < 4) {
-        res.status(400).json({ error: 'Access code must be at least 4 characters.' });
-        return;
-      }
-      cfg.accessCode = code;
-    }
+    if (nextAccessCode !== undefined) cfg.accessCode = nextAccessCode;
     cfg.updatedAt = new Date().toISOString();
     persistState();
     broadcastAll();
@@ -2432,6 +2507,10 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
+    }
+    if (participantBroadcastTimer) {
+      clearTimeout(participantBroadcastTimer);
+      participantBroadcastTimer = null;
     }
     if (adminBroadcastTimer) {
       clearTimeout(adminBroadcastTimer);
