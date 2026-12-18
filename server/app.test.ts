@@ -168,7 +168,7 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     const s2A = await apiJson(baseUrl, '/api/stages/2/questions', { token: tokenA });
     assert.equal(s2A.status, 200);
     // Stage 2 serves only the code MCQs, with code but never the answer
-    assert.equal(s2A.data.questions.length, 20);
+    assert.equal(s2A.data.questions.length, 10);
     assert.ok(s2A.data.questions.every((q: { id: string; code?: string }) => q.id.startsWith('s2q') && Boolean(q.code)));
     assert.ok(s2A.data.questions.every((q: Record<string, unknown>) => !('correctIndex' in q) && !('explanation' in q)));
     const s2q1 = s2A.data.questions.find((q: { id: string }) => q.id === 's2q1');
@@ -363,9 +363,9 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
       body: { adminId: 'TESTADMIN', password: 'testpassword123' },
     });
     const admin = login.data.token as string;
-    // Default bank: 20 Stage 1 quiz questions + 20 Stage 2 C code MCQs
-    assert.equal(login.data.snapshot.questions.length, 40);
-    assert.equal(login.data.snapshot.questions.filter((q: { stage?: number }) => q.stage === 2).length, 20);
+    // Default bank: 20 Stage 1 quiz questions + 10 Stage 2 C code MCQs
+    assert.equal(login.data.snapshot.questions.length, 30);
+    assert.equal(login.data.snapshot.questions.filter((q: { stage?: number }) => q.stage === 2).length, 10);
     assert.equal(login.data.snapshot.challenges.length, 4);
 
     // Settings: shrink the arena to 1 squad, rename the access code
@@ -492,7 +492,7 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
     assert.equal(row.isCorrect, false);
     assert.equal(row.pointsAwarded, -5);
     assert.equal(detail.data.stage2.length, 0);
-    assert.equal(detail.data.stage2Mcq.length, 21);
+    assert.equal(detail.data.stage2Mcq.length, 11);
 
     // Reset keeps squads but clears progress
     const reset = await apiJson(baseUrl, '/api/admin/reset', { method: 'POST', token: admin, body: {} });
@@ -508,7 +508,7 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
 
     // Everything survived on disk
     const onDisk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.equal(onDisk.questions.length, 42);
+    assert.equal(onDisk.questions.length, 32);
     assert.equal(onDisk.questions.find((q: { id: string }) => q.id === newS2).stage, 2);
     assert.equal(onDisk.challenges.length, 5);
     assert.equal(Object.keys(onDisk.teams).length, 0);
@@ -999,7 +999,7 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 code MCQ 
     const snap = await apiJson(baseUrl, '/api/admin/session', { token: admin });
     assert.equal(snap.data.snapshot.results[0].stage2Score, 500);
     assert.equal(snap.data.snapshot.results[0].stage2PassedCount, 1);
-    assert.equal(snap.data.snapshot.results[0].stage2TotalCases, 20);
+    assert.equal(snap.data.snapshot.results[0].stage2TotalCases, 10);
     const s2Stats = await apiJson(baseUrl, '/api/admin/results/details', { token: admin });
     const s2q1Stat = s2Stats.data.questionStats.find((x: { questionId: string }) => x.questionId === 's2q1');
     assert.equal(s2q1Stat.stage, 2);

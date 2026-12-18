@@ -1,6 +1,6 @@
 /**
  * CYBERXCAPE question bank: Stage 1 = 20 cybersecurity MCQs (5 easy, 10 medium, 5 hard),
- * Stage 2 = 20 C debugging code MCQs (10 programs x 2 questions).
+ * Stage 2 = 10 C debugging programs, one question each (3 easy, 4 medium, 3 hard).
  * Used as the default bank on first boot. Admins can edit everything in the Admin Console.
  */
 import type { McqQuestionDoc } from '../src/types/cyberxcape.ts';
@@ -350,7 +350,7 @@ const SEED: SeedQuestion[] = [
   },
   {
     "stage": 2,
-    "category": "Hard · Caesar Cipher Encryptor",
+    "category": "Easy · Caesar Cipher Encryptor",
     "prompt": "This program does not compile. What is the compile error?",
     "code": "// Program 1: Caesar Cipher Encryptor\n// Goal: Encrypts uppercase letters by shifting them forward by key, wrapping Z back to A.\n// Expected output: CHUR GDB\n\n#include <stdio.h>\n#include <string.h>\n\n/* Caesar cipher: shift every uppercase letter forward by key, wrapping Z -> A */\nvoid encrypt(char *msg, int key) {\n    for (int i = 0; i < strlen(msg); i++) {\n        if (msg[i] >= 'A' && msg[i] <= 'Z')\n            msg[i] = 'A' + (msg[i] - 'A' + key) % 25\n    }\n}\n\nint main(void) {\n    char msg[] = \"ZERO DAY\";\n    encrypt(msg, 3);\n    printf(\"%s\\n\", msg);\n    return 0;\n}",
     "options": [
@@ -360,305 +360,101 @@ const SEED: SeedQuestion[] = [
       "'A' plus an int cannot be stored in a char"
     ],
     "correctIndex": 1,
-    "points": 80,
+    "points": 10,
     "negativePoints": 0,
     "explanation": "The msg[i] = ... line ends without ';' so gcc reports \"expected ';' before '}'\".",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Hard · Caesar Cipher Encryptor",
-    "prompt": "After fixing the compile error, the program prints DHUR GDC instead of CHUR GDB. Which change fixes it?",
-    "code": "// Program 1: Caesar Cipher Encryptor\n// Goal: Encrypts uppercase letters by shifting them forward by key, wrapping Z back to A.\n// Expected output: CHUR GDB\n\n#include <stdio.h>\n#include <string.h>\n\n/* Caesar cipher: shift every uppercase letter forward by key, wrapping Z -> A */\nvoid encrypt(char *msg, int key) {\n    for (int i = 0; i < strlen(msg); i++) {\n        if (msg[i] >= 'A' && msg[i] <= 'Z')\n            msg[i] = 'A' + (msg[i] - 'A' + key) % 25\n    }\n}\n\nint main(void) {\n    char msg[] = \"ZERO DAY\";\n    encrypt(msg, 3);\n    printf(\"%s\\n\", msg);\n    return 0;\n}",
-    "options": [
-      "Change the key from 3 to 4",
-      "Change <= 'Z' to < 'Z'",
-      "Change 'A' + to 'Z' -",
-      "Change % 25 to % 26"
-    ],
-    "correctIndex": 3,
-    "points": 80,
-    "negativePoints": 0,
-    "explanation": "The alphabet has 26 letters. With % 25, Z (25) + 3 = 28 % 25 = 3 gives D instead of C, and Y wraps to C instead of B.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Packet XOR Checksum",
-    "prompt": "What is wrong with the loop for (int i = 0; i <= len; i++)?",
-    "code": "// Program 2: Packet XOR Checksum\n// Goal: Computes the XOR of all 5 packet bytes.\n// Expected output: Checksum: 0x12\n\n#include <stdio.h>\n\n/* Packet checksum: XOR of all bytes in the packet */\nint main(void) {\n    unsigned char packet[] = {0x45, 0x10, 0x3C, 0x7A, 0x01};\n    int len = 5;\n    unsigned char checksum = 0;\n\n    for (int i = 0; i <= len; i++)\n        checksum = checksum | packet[i];\n\n    printf(\"Checksum: 0x%02X\\n\", checksum);\n    return 0;\n}",
-    "options": [
-      "It reads packet[5], one byte past the end of the array (out-of-bounds read)",
-      "It skips the first byte, packet[0]",
-      "It runs forever because len never changes",
-      "Nothing; <= is needed to include the last byte"
-    ],
-    "correctIndex": 0,
-    "points": 50,
-    "negativePoints": 0,
-    "explanation": "Valid indexes are 0 to 4. i <= len also touches index 5, which is undefined behaviour.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Packet XOR Checksum",
-    "prompt": "With the loop fixed, which operator must replace | so the program prints Checksum: 0x12?",
-    "code": "// Program 2: Packet XOR Checksum\n// Goal: Computes the XOR of all 5 packet bytes.\n// Expected output: Checksum: 0x12\n\n#include <stdio.h>\n\n/* Packet checksum: XOR of all bytes in the packet */\nint main(void) {\n    unsigned char packet[] = {0x45, 0x10, 0x3C, 0x7A, 0x01};\n    int len = 5;\n    unsigned char checksum = 0;\n\n    for (int i = 0; i <= len; i++)\n        checksum = checksum | packet[i];\n\n    printf(\"Checksum: 0x%02X\\n\", checksum);\n    return 0;\n}",
-    "options": [
-      "&",
-      "||",
-      "^",
-      "+"
-    ],
-    "correctIndex": 2,
-    "points": 50,
-    "negativePoints": 0,
-    "explanation": "An XOR checksum uses ^. 0x45 ^ 0x10 ^ 0x3C ^ 0x7A ^ 0x01 = 0x12. Bitwise OR only sets bits and never cancels them.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Password Policy Checker",
+    "category": "Easy · Password Policy Checker",
     "prompt": "A modern C compiler rejects this program with \"implicit declaration of function 'isupper'\". What fixes it?",
-    "code": "// Program 3: Password Policy Checker\n// Goal: A password is Strong only if it has an uppercase letter, a lowercase letter, a digit AND a special character.\n// Expected output for \"Tech@rena\": Weak\n\n#include <stdio.h>\n\n/* Password policy: needs an uppercase letter, a lowercase letter,\n   a digit AND a special character */\nint main(void) {\n    char pwd[] = \"Tech@rena\";\n    int upper = 0, lower = 0, digit = 0, special = 0;\n\n    for (int i = 0; pwd[i] != '\\0'; i++) {\n        if (isupper(pwd[i])) upper = 1;\n        else if (islower(pwd[i])) lower = 1;\n        else if (isdigit(pwd[i])) digit = 1;\n        else special = 1;\n    }\n\n    if (upper || lower || digit || special)\n        printf(\"Strong\\n\");\n    else\n        printf(\"Weak\\n\");\n    return 0;\n}",
+    "code": "// Program 2: Password Policy Checker\n// Goal: A password is Strong only if it has an uppercase letter, a lowercase letter, a digit AND a special character.\n// Expected output for \"Tech@rena\": Weak\n\n#include <stdio.h>\n\n/* Password policy: needs an uppercase letter, a lowercase letter,\n   a digit AND a special character */\nint main(void) {\n    char pwd[] = \"Tech@rena\";\n    int upper = 0, lower = 0, digit = 0, special = 0;\n\n    for (int i = 0; pwd[i] != '\\0'; i++) {\n        if (isupper(pwd[i])) upper = 1;\n        else if (islower(pwd[i])) lower = 1;\n        else if (isdigit(pwd[i])) digit = 1;\n        else special = 1;\n    }\n\n    if (upper || lower || digit || special)\n        printf(\"Strong\\n\");\n    else\n        printf(\"Weak\\n\");\n    return 0;\n}",
     "options": [
       "Add #include <string.h>",
       "Add #include <stdlib.h>",
-      "Add #include <ctype.h>",
-      "Declare int isupper; above main"
+      "Declare int isupper; above main",
+      "Add #include <ctype.h>"
     ],
-    "correctIndex": 2,
-    "points": 50,
+    "correctIndex": 3,
+    "points": 10,
     "negativePoints": 0,
     "explanation": "isupper, islower and isdigit are declared in <ctype.h>. Since C99, calling an undeclared function is an error (GCC 14 and Clang 16+ stop on it).",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Medium · Password Policy Checker",
-    "prompt": "Once it compiles, the program prints Strong for \"Tech@rena\", which has no digit. Why?",
-    "code": "// Program 3: Password Policy Checker\n// Goal: A password is Strong only if it has an uppercase letter, a lowercase letter, a digit AND a special character.\n// Expected output for \"Tech@rena\": Weak\n\n#include <stdio.h>\n\n/* Password policy: needs an uppercase letter, a lowercase letter,\n   a digit AND a special character */\nint main(void) {\n    char pwd[] = \"Tech@rena\";\n    int upper = 0, lower = 0, digit = 0, special = 0;\n\n    for (int i = 0; pwd[i] != '\\0'; i++) {\n        if (isupper(pwd[i])) upper = 1;\n        else if (islower(pwd[i])) lower = 1;\n        else if (isdigit(pwd[i])) digit = 1;\n        else special = 1;\n    }\n\n    if (upper || lower || digit || special)\n        printf(\"Strong\\n\");\n    else\n        printf(\"Weak\\n\");\n    return 0;\n}",
-    "options": [
-      "The final if uses ||, so meeting any one rule is enough; it must use &&",
-      "@ is counted as a digit by isdigit()",
-      "The loop stops before the last character",
-      "special is never set to 1"
-    ],
-    "correctIndex": 0,
-    "points": 50,
-    "negativePoints": 0,
-    "explanation": "The policy needs all four rules. Use upper && lower && digit && special.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Username Greeting",
-    "prompt": "What happens when this program runs?",
-    "code": "// Program 4: Username Greeting\n// Goal: Prints a greeting. The username comes from outside and may be longer than the buffer.\n// Expected output after the fix: Welcome, adminis\n\n#include <stdio.h>\n#include <string.h>\n\n/* Greets a user. The username comes from outside and may be long. */\nint main(void) {\n    const char *input = \"administrator_root\";\n    char name[8];\n\n    strcpy(name, input);\n    printf(\"Welcome, %s\\n\", name);\n    return 0;\n}",
-    "options": [
-      "It safely prints Welcome, administrator_root",
-      "strcpy writes 19 bytes into an 8-byte buffer: a stack buffer overflow (it can crash with \"stack smashing detected\")",
-      "The compiler automatically grows name to 19 bytes",
-      "strcpy copies only the first 8 characters"
-    ],
-    "correctIndex": 1,
-    "points": 50,
-    "negativePoints": 0,
-    "explanation": "strcpy has no length limit. Overflowing a stack buffer is a classic route to memory corruption and code execution.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Username Greeting",
-    "prompt": "Which replacement for the strcpy line is safe?",
-    "code": "// Program 4: Username Greeting\n// Goal: Prints a greeting. The username comes from outside and may be longer than the buffer.\n// Expected output after the fix: Welcome, adminis\n\n#include <stdio.h>\n#include <string.h>\n\n/* Greets a user. The username comes from outside and may be long. */\nint main(void) {\n    const char *input = \"administrator_root\";\n    char name[8];\n\n    strcpy(name, input);\n    printf(\"Welcome, %s\\n\", name);\n    return 0;\n}",
-    "options": [
-      "strcpy(name, input, 8);",
-      "name = input;",
-      "strncpy(name, input, sizeof name + 1);",
-      "snprintf(name, sizeof name, \"%s\", input);"
-    ],
-    "correctIndex": 3,
-    "points": 50,
-    "negativePoints": 0,
-    "explanation": "snprintf never writes more than sizeof name bytes and always adds '\\0'. strcpy takes no length argument, you can't assign to an array, and sizeof name + 1 still overflows by one.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Hard · Hashed Password Login",
-    "prompt": "Why does this program fail to compile?",
-    "code": "// Program 5: Hashed Password Login\n// Goal: Login succeeds only when the typed password's djb2 hash equals the stored hash.\n// Expected output: Login Failed (the passwords differ in case)\n\n#include <stdio.h>\n\n/* djb2 hash: login succeeds only if the typed password hashes\n   to the stored hash */\nunsigned long djb2(const char str) {\n    unsigned long hash = 5381;\n    int c;\n    while ((c = *str++))\n        hash = hash * 33 + c;\n    return hash;\n}\n\nint main(void) {\n    unsigned long stored = djb2(\"S3cure!\");\n    unsigned long typed  = djb2(\"s3cure!\");\n\n    if (stored = typed)\n        printf(\"Login OK\\n\");\n    else\n        printf(\"Login Failed\\n\");\n    return 0;\n}",
-    "options": [
-      "unsigned long cannot store a hash value",
-      "The while loop needs curly braces",
-      "5381 is not a valid integer literal",
-      "The parameter is const char str (a single char) but is used as a pointer; it must be const char *str"
-    ],
-    "correctIndex": 3,
-    "points": 80,
-    "negativePoints": 0,
-    "explanation": "*str++ needs a pointer. With a plain char, gcc reports \"invalid type argument of unary '*'\" and \"increment of read-only parameter\".",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Hard · Hashed Password Login",
-    "prompt": "With the parameter fixed, what does if (stored = typed) do?",
-    "code": "// Program 5: Hashed Password Login\n// Goal: Login succeeds only when the typed password's djb2 hash equals the stored hash.\n// Expected output: Login Failed (the passwords differ in case)\n\n#include <stdio.h>\n\n/* djb2 hash: login succeeds only if the typed password hashes\n   to the stored hash */\nunsigned long djb2(const char str) {\n    unsigned long hash = 5381;\n    int c;\n    while ((c = *str++))\n        hash = hash * 33 + c;\n    return hash;\n}\n\nint main(void) {\n    unsigned long stored = djb2(\"S3cure!\");\n    unsigned long typed  = djb2(\"s3cure!\");\n\n    if (stored = typed)\n        printf(\"Login OK\\n\");\n    else\n        printf(\"Login Failed\\n\");\n    return 0;\n}",
-    "options": [
-      "It is a compile error",
-      "It assigns instead of comparing, so any non-zero hash prints Login OK even for the wrong password",
-      "It correctly prints Login Failed",
-      "It crashes at runtime"
-    ],
-    "correctIndex": 1,
-    "points": 80,
-    "negativePoints": 0,
-    "explanation": "= stores typed into stored, and the result is non-zero (true). Use == so that \"s3cure!\" is rejected.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Role Permission Switch",
-    "prompt": "With role = 1, what does the given program print?",
-    "code": "// Program 6: Role Permission Switch\n// Goal: Each role gets exactly ONE permission: 1 = delete, 2 = write, 3 = read.\n// Expected output for role 1: R=0 W=0 D=1\n\n#include <stdio.h>\n\n/* Grants permissions for ONE role only:\n   1 = admin   -> delete only\n   2 = editor  -> write only\n   3 = viewer  -> read only */\nint main(void) {\n    int role = 1;\n    int canRead = 0, canWrite = 0, canDelete = 0;\n\n    switch (role) {\n        case 1:\n            canDelete = 1;\n        case 2:\n            canWrite = 1;\n        case 3:\n            canRead = 1;\n        default:\n            printf(\"Unknown role\\n\");\n    }\n\n    printf(\"R=%d W=%d D=%d\\n\", canRead, canWrite, canDelete);\n    return 0;\n}",
-    "options": [
-      "Unknown role, then R=1 W=1 D=1",
-      "R=0 W=0 D=1",
-      "R=1 W=0 D=0",
-      "Unknown role, then R=0 W=0 D=0"
-    ],
-    "correctIndex": 0,
-    "points": 50,
-    "negativePoints": 0,
-    "explanation": "No case has a break, so execution falls through case 2, case 3 and default, setting every flag and printing the default message.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Medium · Role Permission Switch",
+    "category": "Easy · Role Permission Switch",
     "prompt": "Which fix gives role 1 only the delete permission?",
-    "code": "// Program 6: Role Permission Switch\n// Goal: Each role gets exactly ONE permission: 1 = delete, 2 = write, 3 = read.\n// Expected output for role 1: R=0 W=0 D=1\n\n#include <stdio.h>\n\n/* Grants permissions for ONE role only:\n   1 = admin   -> delete only\n   2 = editor  -> write only\n   3 = viewer  -> read only */\nint main(void) {\n    int role = 1;\n    int canRead = 0, canWrite = 0, canDelete = 0;\n\n    switch (role) {\n        case 1:\n            canDelete = 1;\n        case 2:\n            canWrite = 1;\n        case 3:\n            canRead = 1;\n        default:\n            printf(\"Unknown role\\n\");\n    }\n\n    printf(\"R=%d W=%d D=%d\\n\", canRead, canWrite, canDelete);\n    return 0;\n}",
+    "code": "// Program 3: Role Permission Switch\n// Goal: Each role gets exactly ONE permission: 1 = delete, 2 = write, 3 = read.\n// Expected output for role 1: R=0 W=0 D=1\n\n#include <stdio.h>\n\n/* Grants permissions for ONE role only:\n   1 = admin   -> delete only\n   2 = editor  -> write only\n   3 = viewer  -> read only */\nint main(void) {\n    int role = 1;\n    int canRead = 0, canWrite = 0, canDelete = 0;\n\n    switch (role) {\n        case 1:\n            canDelete = 1;\n        case 2:\n            canWrite = 1;\n        case 3:\n            canRead = 1;\n        default:\n            printf(\"Unknown role\\n\");\n    }\n\n    printf(\"R=%d W=%d D=%d\\n\", canRead, canWrite, canDelete);\n    return 0;\n}",
     "options": [
+      "Add break; at the end of each case",
       "Move default to the top of the switch",
       "Change switch (role) to switch (1)",
-      "Add break; at the end of each case",
       "Initialise canRead and canWrite to -1"
     ],
-    "correctIndex": 2,
-    "points": 50,
+    "correctIndex": 0,
+    "points": 10,
     "negativePoints": 0,
     "explanation": "A missing break is a common privilege-escalation bug: lower-privilege code runs for the wrong role.",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Hard · IP Blocklist Lookup",
-    "prompt": "On a 64-bit system, what does sizeof(list) / sizeof(list[0]) evaluate to inside isBlocked?",
-    "code": "// Program 7: IP Blocklist Lookup\n// Goal: isBlocked returns 1 if the IP is on the 4-entry blocklist.\n// Expected output: 1 (10.0.0.5 is listed), then 0 (99.1.1.1 is not)\n\n#include <stdio.h>\n#include <string.h>\n\n/* Returns 1 if ip is on the blocklist */\nint isBlocked(const char *ip, const char *list[]) {\n    int count = sizeof(list) / sizeof(list[0]);\n    for (int i = 0; i < count; i++)\n        if (strcmp(ip, list[i]) == 1)\n            return 1;\n    return 0;\n}\n\nint main(void) {\n    const char *blocklist[] = {\"203.0.113.7\", \"172.16.4.9\", \"192.168.1.66\", \"10.0.0.5\"};\n    printf(\"%d\\n\", isBlocked(\"10.0.0.5\", blocklist));\n    printf(\"%d\\n\", isBlocked(\"99.1.1.1\", blocklist));\n    return 0;\n}",
+    "category": "Medium · Packet XOR Checksum",
+    "prompt": "What is wrong with the loop for (int i = 0; i <= len; i++)?",
+    "code": "// Program 4: Packet XOR Checksum\n// Goal: Computes the XOR of all 5 packet bytes.\n// Expected output: Checksum: 0x12\n\n#include <stdio.h>\n\n/* Packet checksum: XOR of all bytes in the packet */\nint main(void) {\n    unsigned char packet[] = {0x45, 0x10, 0x3C, 0x7A, 0x01};\n    int len = 5;\n    unsigned char checksum = 0;\n\n    for (int i = 0; i <= len; i++)\n        checksum = checksum | packet[i];\n\n    printf(\"Checksum: 0x%02X\\n\", checksum);\n    return 0;\n}",
     "options": [
-      "1, because inside the function list is a pointer (8 bytes), not the array",
-      "4",
-      "16",
-      "0"
-    ],
-    "correctIndex": 0,
-    "points": 80,
-    "negativePoints": 0,
-    "explanation": "Arrays decay to pointers when passed to a function. Count the elements in main and pass the count as a parameter.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Hard · IP Blocklist Lookup",
-    "prompt": "Why is strcmp(ip, list[i]) == 1 the wrong test for a match?",
-    "code": "// Program 7: IP Blocklist Lookup\n// Goal: isBlocked returns 1 if the IP is on the 4-entry blocklist.\n// Expected output: 1 (10.0.0.5 is listed), then 0 (99.1.1.1 is not)\n\n#include <stdio.h>\n#include <string.h>\n\n/* Returns 1 if ip is on the blocklist */\nint isBlocked(const char *ip, const char *list[]) {\n    int count = sizeof(list) / sizeof(list[0]);\n    for (int i = 0; i < count; i++)\n        if (strcmp(ip, list[i]) == 1)\n            return 1;\n    return 0;\n}\n\nint main(void) {\n    const char *blocklist[] = {\"203.0.113.7\", \"172.16.4.9\", \"192.168.1.66\", \"10.0.0.5\"};\n    printf(\"%d\\n\", isBlocked(\"10.0.0.5\", blocklist));\n    printf(\"%d\\n\", isBlocked(\"99.1.1.1\", blocklist));\n    return 0;\n}",
-    "options": [
-      "strcmp returns 1 for a match, but only on Windows",
-      "strcmp compares string lengths, not characters",
-      "strcmp returns true or false like a bool",
-      "strcmp returns 0 when the strings are equal; a positive value only means ip sorts after list[i]"
-    ],
-    "correctIndex": 3,
-    "points": 80,
-    "negativePoints": 0,
-    "explanation": "strcmp's non-zero results only give the sort order and can be any positive or negative number, so == 1 never reliably means a match. Use == 0.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Hard · Wallet Withdrawal",
-    "prompt": "What does the given program print?",
-    "code": "// Program 8: Wallet Withdrawal\n// Goal: Must refuse any withdrawal larger than the balance.\n// Expected output: Insufficient funds\n\n#include <stdio.h>\n\n/* Wallet withdrawal: refuse any withdrawal larger than the balance */\nint main(void) {\n    unsigned int balance = 100;\n    unsigned int amount = 150;\n\n    if (balance - amount >= 0) {\n        balance = balance - amount;\n        printf(\"Approved. Balance: %u\\n\", balance);\n    } else {\n        printf(\"Insufficient funds\\n\");\n    }\n    return 0;\n}",
-    "options": [
-      "Insufficient funds",
-      "Approved. Balance: 4294967246",
-      "Approved. Balance: -50",
-      "It does not compile"
-    ],
-    "correctIndex": 1,
-    "points": 80,
-    "negativePoints": 0,
-    "explanation": "100u - 150u wraps around to 4294967246, which is >= 0, so the bad withdrawal is approved.",
-    "lockOptions": false
-  },
-  {
-    "stage": 2,
-    "category": "Hard · Wallet Withdrawal",
-    "prompt": "Which condition correctly refuses the withdrawal?",
-    "code": "// Program 8: Wallet Withdrawal\n// Goal: Must refuse any withdrawal larger than the balance.\n// Expected output: Insufficient funds\n\n#include <stdio.h>\n\n/* Wallet withdrawal: refuse any withdrawal larger than the balance */\nint main(void) {\n    unsigned int balance = 100;\n    unsigned int amount = 150;\n\n    if (balance - amount >= 0) {\n        balance = balance - amount;\n        printf(\"Approved. Balance: %u\\n\", balance);\n    } else {\n        printf(\"Insufficient funds\\n\");\n    }\n    return 0;\n}",
-    "options": [
-      "if (balance - amount > 0)",
-      "if ((int)amount - balance >= 0)",
-      "if (amount <= balance)",
-      "if (balance >= 0)"
+      "It skips the first byte, packet[0]",
+      "It runs forever because len never changes",
+      "It reads packet[5], one byte past the end of the array (out-of-bounds read)",
+      "Nothing; <= is needed to include the last byte"
     ],
     "correctIndex": 2,
-    "points": 80,
+    "points": 20,
     "negativePoints": 0,
-    "explanation": "An unsigned value is never negative, so compare before subtracting. The other options still wrap or are always true.",
+    "explanation": "Valid indexes are 0 to 4. i <= len also touches index 5, which is undefined behaviour.",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Hard · File Permission Bits",
-    "prompt": "Why does the program print Execution allowed even though perms has no EXEC bit?",
-    "code": "// Program 9: File Permission Bits\n// Goal: Execution is allowed only if the EXEC bit is set. WRITE is then revoked.\n// Expected output: Execution denied, then perms = 1\n\n#include <stdio.h>\n\n#define PERM_READ   1   /* 001 */\n#define PERM_WRITE  2   /* 010 */\n#define PERM_EXEC   4   /* 100 */\n\n/* A file may be executed only if the user has the EXEC bit */\nint main(void) {\n    int perms = PERM_READ | PERM_WRITE;   /* no EXEC */\n\n    if (perms & PERM_EXEC == PERM_EXEC)\n        printf(\"Execution allowed\\n\");\n    else\n        printf(\"Execution denied\\n\");\n\n    perms = perms & PERM_WRITE;           /* revoke WRITE */\n    printf(\"perms = %d\\n\", perms);\n    return 0;\n}",
+    "category": "Medium · Username Greeting",
+    "prompt": "Which replacement for the strcpy line is safe?",
+    "code": "// Program 5: Username Greeting\n// Goal: Prints a greeting. The username comes from outside and may be longer than the buffer.\n// Expected output after the fix: Welcome, adminis\n\n#include <stdio.h>\n#include <string.h>\n\n/* Greets a user. The username comes from outside and may be long. */\nint main(void) {\n    const char *input = \"administrator_root\";\n    char name[8];\n\n    strcpy(name, input);\n    printf(\"Welcome, %s\\n\", name);\n    return 0;\n}",
     "options": [
-      "PERM_EXEC is defined as 1",
-      "== binds tighter than &, so it computes perms & (4 == 4), which is perms & 1 = 1 (true)",
-      "| sets every bit to 1",
-      "if treats any int as false"
+      "snprintf(name, sizeof name, \"%s\", input);",
+      "strcpy(name, input, 8);",
+      "name = input;",
+      "strncpy(name, input, sizeof name + 1);"
     ],
-    "correctIndex": 1,
-    "points": 80,
+    "correctIndex": 0,
+    "points": 20,
     "negativePoints": 0,
-    "explanation": "Operator precedence: write (perms & PERM_EXEC) == PERM_EXEC.",
+    "explanation": "snprintf never writes more than sizeof name bytes and always adds '\\0'. strcpy takes no length argument, you can't assign to an array, and sizeof name + 1 still overflows by one.",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Hard · File Permission Bits",
-    "prompt": "Which statement revokes WRITE while keeping READ, so perms becomes 1?",
-    "code": "// Program 9: File Permission Bits\n// Goal: Execution is allowed only if the EXEC bit is set. WRITE is then revoked.\n// Expected output: Execution denied, then perms = 1\n\n#include <stdio.h>\n\n#define PERM_READ   1   /* 001 */\n#define PERM_WRITE  2   /* 010 */\n#define PERM_EXEC   4   /* 100 */\n\n/* A file may be executed only if the user has the EXEC bit */\nint main(void) {\n    int perms = PERM_READ | PERM_WRITE;   /* no EXEC */\n\n    if (perms & PERM_EXEC == PERM_EXEC)\n        printf(\"Execution allowed\\n\");\n    else\n        printf(\"Execution denied\\n\");\n\n    perms = perms & PERM_WRITE;           /* revoke WRITE */\n    printf(\"perms = %d\\n\", perms);\n    return 0;\n}",
+    "category": "Medium · Hashed Password Login",
+    "prompt": "Suppose the parameter is fixed to const char *str. What does if (stored = typed) then do?",
+    "code": "// Program 6: Hashed Password Login\n// Goal: Login succeeds only when the typed password's djb2 hash equals the stored hash.\n// Expected output: Login Failed (the passwords differ in case)\n\n#include <stdio.h>\n\n/* djb2 hash: login succeeds only if the typed password hashes\n   to the stored hash */\nunsigned long djb2(const char str) {\n    unsigned long hash = 5381;\n    int c;\n    while ((c = *str++))\n        hash = hash * 33 + c;\n    return hash;\n}\n\nint main(void) {\n    unsigned long stored = djb2(\"S3cure!\");\n    unsigned long typed  = djb2(\"s3cure!\");\n\n    if (stored = typed)\n        printf(\"Login OK\\n\");\n    else\n        printf(\"Login Failed\\n\");\n    return 0;\n}",
     "options": [
-      "perms = perms & PERM_WRITE;",
-      "perms = perms | PERM_WRITE;",
-      "perms = perms ^ PERM_READ;",
-      "perms = perms & ~PERM_WRITE;"
+      "It is a compile error",
+      "It correctly prints Login Failed",
+      "It crashes at runtime",
+      "It assigns instead of comparing, so any non-zero hash prints Login OK even for the wrong password"
     ],
     "correctIndex": 3,
-    "points": 80,
+    "points": 20,
     "negativePoints": 0,
-    "explanation": "& ~BIT clears one bit. & BIT keeps only that bit (gives 2), | sets it, and ^ PERM_READ removes READ instead.",
+    "explanation": "= stores typed into stored, and the result is non-zero (true). Use == so that \"s3cure!\" is rejected.",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Hard · Security Logger",
+    "category": "Medium · Security Logger",
     "prompt": "What vulnerability is in logEvent?",
-    "code": "// Program 10: Security Logger\n// Goal: Writes a user-supplied message to the log exactly as typed.\n// Expected output: [LOG] Scan finished: 100%s complete %x\n\n#include <stdio.h>\n\n/* Writes a user-supplied message into the security log */\nvoid logEvent(const char *userMsg) {\n    printf(\"[LOG] \");\n    printf(userMsg);\n    printf(\"\\n\");\n}\n\nint main(void) {\n    logEvent(\"Scan finished: 100%s complete %x\");\n    return 0;\n}",
+    "code": "// Program 7: Security Logger\n// Goal: Writes a user-supplied message to the log exactly as typed.\n// Expected output: [LOG] Scan finished: 100%s complete %x\n\n#include <stdio.h>\n\n/* Writes a user-supplied message into the security log */\nvoid logEvent(const char *userMsg) {\n    printf(\"[LOG] \");\n    printf(userMsg);\n    printf(\"\\n\");\n}\n\nint main(void) {\n    logEvent(\"Scan finished: 100%s complete %x\");\n    return 0;\n}",
     "options": [
       "SQL injection",
       "Integer overflow in printf",
@@ -666,26 +462,60 @@ const SEED: SeedQuestion[] = [
       "Use-after-free"
     ],
     "correctIndex": 2,
-    "points": 80,
+    "points": 20,
     "negativePoints": 0,
     "explanation": "printf(userMsg) treats % sequences in the input as format specifiers. Attackers use this to leak and even write memory.",
     "lockOptions": false
   },
   {
     "stage": 2,
-    "category": "Hard · Security Logger",
-    "prompt": "Which line fixes it?",
-    "code": "// Program 10: Security Logger\n// Goal: Writes a user-supplied message to the log exactly as typed.\n// Expected output: [LOG] Scan finished: 100%s complete %x\n\n#include <stdio.h>\n\n/* Writes a user-supplied message into the security log */\nvoid logEvent(const char *userMsg) {\n    printf(\"[LOG] \");\n    printf(userMsg);\n    printf(\"\\n\");\n}\n\nint main(void) {\n    logEvent(\"Scan finished: 100%s complete %x\");\n    return 0;\n}",
+    "category": "Hard · IP Blocklist Lookup",
+    "prompt": "On a 64-bit system, what does sizeof(list) / sizeof(list[0]) evaluate to inside isBlocked?",
+    "code": "// Program 8: IP Blocklist Lookup\n// Goal: isBlocked returns 1 if the IP is on the 4-entry blocklist.\n// Expected output: 1 (10.0.0.5 is listed), then 0 (99.1.1.1 is not)\n\n#include <stdio.h>\n#include <string.h>\n\n/* Returns 1 if ip is on the blocklist */\nint isBlocked(const char *ip, const char *list[]) {\n    int count = sizeof(list) / sizeof(list[0]);\n    for (int i = 0; i < count; i++)\n        if (strcmp(ip, list[i]) == 1)\n            return 1;\n    return 0;\n}\n\nint main(void) {\n    const char *blocklist[] = {\"203.0.113.7\", \"172.16.4.9\", \"192.168.1.66\", \"10.0.0.5\"};\n    printf(\"%d\\n\", isBlocked(\"10.0.0.5\", blocklist));\n    printf(\"%d\\n\", isBlocked(\"99.1.1.1\", blocklist));\n    return 0;\n}",
     "options": [
-      "printf(\"%s\", userMsg);",
-      "printf(userMsg, \"%s\");",
-      "printf(\"%d\", userMsg);",
-      "puts(\"%s\", userMsg);"
+      "4",
+      "1, because inside the function list is a pointer (8 bytes), not the array",
+      "16",
+      "0"
+    ],
+    "correctIndex": 1,
+    "points": 30,
+    "negativePoints": 0,
+    "explanation": "Arrays decay to pointers when passed to a function. Count the elements in main and pass the count as a parameter.",
+    "lockOptions": false
+  },
+  {
+    "stage": 2,
+    "category": "Hard · Wallet Withdrawal",
+    "prompt": "What does the given program print?",
+    "code": "// Program 9: Wallet Withdrawal\n// Goal: Must refuse any withdrawal larger than the balance.\n// Expected output: Insufficient funds\n\n#include <stdio.h>\n\n/* Wallet withdrawal: refuse any withdrawal larger than the balance */\nint main(void) {\n    unsigned int balance = 100;\n    unsigned int amount = 150;\n\n    if (balance - amount >= 0) {\n        balance = balance - amount;\n        printf(\"Approved. Balance: %u\\n\", balance);\n    } else {\n        printf(\"Insufficient funds\\n\");\n    }\n    return 0;\n}",
+    "options": [
+      "Approved. Balance: 4294967246",
+      "Insufficient funds",
+      "Approved. Balance: -50",
+      "It does not compile"
     ],
     "correctIndex": 0,
-    "points": 80,
+    "points": 30,
     "negativePoints": 0,
-    "explanation": "Always use a fixed format string and pass the user data as an argument.",
+    "explanation": "100u - 150u wraps around to 4294967246, which is >= 0, so the bad withdrawal is approved.",
+    "lockOptions": false
+  },
+  {
+    "stage": 2,
+    "category": "Hard · File Permission Bits",
+    "prompt": "Why does the program print Execution allowed even though perms has no EXEC bit?",
+    "code": "// Program 10: File Permission Bits\n// Goal: Execution is allowed only if the EXEC bit is set. WRITE is then revoked.\n// Expected output: Execution denied, then perms = 1\n\n#include <stdio.h>\n\n#define PERM_READ   1   /* 001 */\n#define PERM_WRITE  2   /* 010 */\n#define PERM_EXEC   4   /* 100 */\n\n/* A file may be executed only if the user has the EXEC bit */\nint main(void) {\n    int perms = PERM_READ | PERM_WRITE;   /* no EXEC */\n\n    if (perms & PERM_EXEC == PERM_EXEC)\n        printf(\"Execution allowed\\n\");\n    else\n        printf(\"Execution denied\\n\");\n\n    perms = perms & PERM_WRITE;           /* revoke WRITE */\n    printf(\"perms = %d\\n\", perms);\n    return 0;\n}",
+    "options": [
+      "PERM_EXEC is defined as 1",
+      "| sets every bit to 1",
+      "if treats any int as false",
+      "== binds tighter than &, so it computes perms & (4 == 4), which is perms & 1 = 1 (true)"
+    ],
+    "correctIndex": 3,
+    "points": 30,
+    "negativePoints": 0,
+    "explanation": "Operator precedence: write (perms & PERM_EXEC) == PERM_EXEC.",
     "lockOptions": false
   }
 ];
