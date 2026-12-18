@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Oswald", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #050806;
+    color: #f1f5f2;
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  textarea.font-mono,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+@keyframes vault-door-left {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes vault-door-right {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes vault-pulse {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-vault-left {
+  animation: vault-door-left 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.35s forwards;
+}
+
+.animate-vault-right {
+  animation: vault-door-right 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.35s forwards;
+}
+
+.animate-vault-pulse {
+  animation: vault-pulse 1.4s ease-in-out infinite;
+}

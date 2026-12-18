@@ -1,0 +1,216 @@
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Crown, Download, Medal } from 'lucide-react';
+import type { StageResultDoc } from '../../types/cyberxcape';
+import {
+  type AdminTabProps,
+  Badge,
+  EmptyState,
+  Panel,
+  btnGhost,
+  downloadText,
+  formatDuration,
+  qualificationBadgeClasses,
+  sanitizeCsvCell,
+  strikeBadgeClasses,
+} from './shared';
+
+type View = 'overall' | 'stage1' | 'stage2';
+
+function rankFor(view: View, results: StageResultDoc[]): StageResultDoc[] {
+  if (view === 'overall') return results;
+  const key = view === 'stage1' ? 'stage1' : 'stage2';
+  return [...results]
+    .filter((r) => (view === 'stage2' ? r.stage2SubmittedAtMs !== null : true))
+    .sort((a, b) => {
+      const dqA = a.qualificationStatus === 'DISQUALIFIED' && view === 'stage2';
+      const dqB = b.qualificationStatus === 'DISQUALIFIED' && view === 'stage2';
+      if (dqA !== dqB) return dqA ? 1 : -1;
+      const sa = key === 'stage1' ? a.stage1Score : a.stage2Score;
+      const sb = key === 'stage1' ? b.stage1Score : b.stage2Score;
+      if (sb !== sa) return sb - sa;
+      const ta = key === 'stage1' ? a.stage1ElapsedMs : a.stage2ElapsedMs;
+      const tb = key === 'stage1' ? b.stage1ElapsedMs : b.stage2ElapsedMs;
+      return ta - tb;
+    });
+}
+
+export const ResultsTab: React.FC<AdminTabProps> = ({ snap }) => {
+  const { results, verificationMap, questions } = snap;
+  const [view, setView] = useState<View>('overall');
+  const rows = useMemo(() => rankFor(view, results), [view, results]);
+  const qCount = questions.filter((q) => q.isActive).length;
+
+  const exportCsv = () => {
+    const header = [
+      'Rank', 'Team Code', 'Team Name', 'Mode', 'Members', 'Qualification', 'Strikes',
+      'Stage 1 Score', 'Stage 1 Correct', 'Stage 1 Time (s)', 'Stage 2 Score', 'Stage 2 Tests Passed',
+      'Stage 2 Time (s)', 'Total Score', 'Total Time (s)', 'Server Proof',
+    ];
+    const body = rows.map((r, i) =>
+      [
+        String(i + 1), r.teamCode, r.teamName, r.teamMode, r.memberNames.join('; '), r.qualificationStatus,
+        `${r.strikeCount}/3`, String(r.stage1Score), String(r.stage1CorrectCount),
+        String(Math.round(r.stage1ElapsedMs / 1000)), String(r.stage2Score),
+        `${r.stage2PassedCount}/${r.stage2TotalCases}`, String(Math.round(r.stage2ElapsedMs / 1000)),
+        String(r.totalScore), String(Math.round(r.totalElapsedMs / 1000)),
+        verificationMap[r.teamCode] ? 'VERIFIED' : 'UNVERIFIED',
+      ].map(sanitizeCsvCell).join(',')
+    );
+    downloadText(`tech-arena-${view}-results-${Date.now()}.csv`, [header.join(','), ...body].join('\n'));
+  };
+
+  return (
+    <Panel
+      title="Results"
+      subtitle="Hidden from participants. Overall ranks by status, then total score, then fastest total time."
+      padded={false}
+      actions={
+        <>
+          {(['overall', 'stage1', 'stage2'] as View[]).map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setView(v)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                view === v ? 'bg-[#22C55E] border-[#22C55E] text-[#050806]' : 'border-[#22C55E]/25 text-[#9FB0A6]'
+              }`}
+            >
+              {v === 'overall' ? 'Overall' : v === 'stage1' ? 'Stage 1' : 'Stage 2'}
+            </button>
+          ))}
+          <button type="button" className={btnGhost} onClick={exportCsv} disabled={rows.length === 0}>
+            <Download className="w-3.5 h-3.5" /> CSV
+          </button>
+        </>
+      }
+    >
+      {rows.length === 0 ? (
+        <EmptyState>No submissions yet.</EmptyState>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#050806] text-[#9FB0A6] font-mono uppercase">
+              <tr>
+                <th className="px-4 py-3">Rank</th>
+                <th className="px-4 py-3">Squad</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Strikes</th>
+                {view !== 'stage2' && <th className="px-4 py-3">Stage 1</th>}
+                {view !== 'stage1' && <th className="px-4 py-3">Stage 2</th>}
+                {view === 'overall' && <th className="px-4 py-3">Total</th>}
+                <th className="px-4 py-3">Time</th>
+                <th className="px-4 py-3">Integrity</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#22C55E]/10">
+              {rows.map((r, idx) => {
+                const isDq = r.qualificationStatus === 'DISQUALIFIED' || r.strikeCount >= 3;
+                const time =
+                  view === 'stage1' ? r.stage1ElapsedMs : view === 'stage2' ? r.stage2ElapsedMs : r.totalElapsedMs;
+                return (
+                  <tr key={r.teamCode} className="hover:bg-[#0C1711]">
+                    <td className="px-4 py-3 font-mono font-bold text-[#4ADE80]">#{idx + 1}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-[#F1F5F2]">{r.teamName}</div>
+                      <div className="text-[11px] text-[#9FB0A6]">
+                        {r.teamCode}
+                        {r.memberNames.length > 0 ? ` · ${r.memberNames.join(', ')}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge className={qualificationBadgeClasses(r.qualificationStatus)}>{r.qualificationStatus}</Badge>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge className={strikeBadgeClasses(r.strikeCount, isDq)}>{r.strikeCount}/3</Badge>
+                    </td>
+                    {view !== 'stage2' && (
+                      <td className="px-4 py-3 font-mono">
+                        {r.stage1Score} pts ({r.stage1CorrectCount}/{qCount})
+                      </td>
+                    )}
+                    {view !== 'stage1' && (
+                      <td className="px-4 py-3 font-mono">
+                        {r.stage2SubmittedAtMs ? `${r.stage2Score} pts (${r.stage2PassedCount}/${r.stage2TotalCases})` : '-'}
+                      </td>
+                    )}
+                    {view === 'overall' && (
+                      <td className="px-4 py-3 font-mono font-bold text-[#86EFAC]">{r.totalScore}</td>
+                    )}
+                    <td className="px-4 py-3 font-mono text-[#9FB0A6]">{formatDuration(time)}</td>
+                    <td className="px-4 py-3">
+                      {verificationMap[r.teamCode] ? (
+                        <span className="inline-flex items-center gap-1 text-[#4ADE80] font-mono">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Verified
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-red-400 font-mono">
+                          <AlertTriangle className="w-3.5 h-3.5" /> Unverified
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+};
+
+export const WinnersTab: React.FC<AdminTabProps> = ({ snap }) => {
+  const { results, eventConfig } = snap;
+  const eligible = results.filter((r) => r.qualificationStatus !== 'DISQUALIFIED' && r.strikeCount < 3);
+  const [first, second, third] = eligible;
+  const finished = eventConfig.phase === 'completed';
+
+  const Podium: React.FC<{ r?: StageResultDoc; place: 1 | 2 | 3 }> = ({ r, place }) => {
+    const heights = { 1: 'h-48', 2: 'h-36', 3: 'h-28' } as const;
+    const colors = {
+      1: 'from-amber-300/30 border-amber-300/70 text-amber-200',
+      2: 'from-slate-300/25 border-slate-300/60 text-slate-200',
+      3: 'from-orange-400/25 border-orange-400/60 text-orange-200',
+    } as const;
+    return (
+      <div className="flex flex-col items-center justify-end flex-1 min-w-0">
+        <div className="text-center mb-3 px-2">
+          {place === 1 ? <Crown className="w-8 h-8 text-amber-300 mx-auto mb-1" /> : <Medal className="w-6 h-6 mx-auto mb-1 text-[#9FB0A6]" />}
+          <div className="font-display text-lg sm:text-2xl font-bold uppercase truncate">{r?.teamName ?? '—'}</div>
+          {r && (
+            <div className="text-xs text-[#9FB0A6] truncate">
+              {r.memberNames.join(' · ') || r.teamCode}
+            </div>
+          )}
+          {r && <div className="mt-1 font-mono text-sm text-[#86EFAC]">{r.totalScore} pts · {formatDuration(r.totalElapsedMs)}</div>}
+        </div>
+        <div
+          className={`w-full ${heights[place]} rounded-t-xl border-t-2 border-x bg-gradient-to-b to-transparent ${colors[place]} flex items-start justify-center pt-3`}
+        >
+          <span className="font-display text-4xl font-bold">{place}</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <Panel
+      title="Winners podium"
+      subtitle={
+        finished
+          ? 'Final standings. Disqualified squads are excluded.'
+          : 'Live preview. Standings are final once you end Stage 2.'
+      }
+    >
+      {eligible.length === 0 ? (
+        <EmptyState>No eligible results yet.</EmptyState>
+      ) : (
+        <div className="max-w-3xl mx-auto flex items-end gap-3 sm:gap-6 pt-6">
+          <Podium r={second} place={2} />
+          <Podium r={first} place={1} />
+          <Podium r={third} place={3} />
+        </div>
+      )}
+    </Panel>
+  );
+};

@@ -1,0 +1,318 @@
+import React, { useEffect, useState } from 'react';
+import { Flag, Play, RotateCcw, Timer, Trash2, Database, HardDrive } from 'lucide-react';
+import {
+  type AdminTabProps,
+  Badge,
+  PHASE_LABELS,
+  Panel,
+  StatCard,
+  btnDanger,
+  btnGhost,
+  formatClock,
+  inputCls,
+  qualificationBadgeClasses,
+  useStageCountdown,
+} from './shared';
+
+export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, confirm, serverOffsetMs }) => {
+  const { eventConfig: cfg, teams, results, questions, challenges } = snap;
+  const [cutoffInput, setCutoffInput] = useState(String(cfg.stage1CutoffScore ?? 100));
+  useEffect(() => setCutoffInput(String(cfg.stage1CutoffScore ?? 100)), [cfg.stage1CutoffScore]);
+
+  const activeQ = questions.filter((q) => q.isActive);
+  const activeC = challenges.filter((c) => c.isActive);
+  const s1Max = activeQ.reduce((a, q) => a + q.points, 0);
+  const s2Max = activeC.reduce((a, c) => a + c.points, 0);
+
+  const s1Remaining = useStageCountdown(
+    cfg.stage1StartedAtMs,
+    cfg.stage1DurationSec,
+    cfg.phase === 'stage1',
+    serverOffsetMs
+  );
+  const s2Remaining = useStageCountdown(
+    cfg.stage2StartedAtMs,
+    cfg.stage2DurationSec,
+    cfg.phase === 'stage2',
+    serverOffsetMs
+  );
+  const remaining = cfg.phase === 'stage1' ? s1Remaining : cfg.phase === 'stage2' ? s2Remaining : null;
+
+  const count = (fn: (t: (typeof teams)[number]) => boolean) => teams.filter(fn).length;
+  const s1Submitted = count((t) => Boolean(t.stage1SubmittedAtMs));
+  const s1Answering = count((t) => Object.keys(t.stage1Draft || {}).length > 0 && !t.stage1SubmittedAtMs);
+  const qualified = count((t) => t.qualificationStatus === 'QUALIFIED');
+  const dq = count((t) => t.qualificationStatus === 'DISQUALIFIED');
+  const s2Submitted = count((t) => Boolean(t.stage2SubmittedAtMs));
+  const struck = count((t) => t.strikeCount > 0);
+
+  const run = async (endpoint: string, body: unknown, msg: string) => {
+    try {
+      await api(endpoint, { method: 'POST', body });
+      notify(msg);
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const steps = [
+    {
+      key: 'stage1',
+      step: '01',
+      title: 'Start Stage 1 · Quiz',
+      desc: `${activeQ.length} questions · ${Math.round(cfg.stage1DurationSec / 60)} min`,
+      icon: Play,
+      active: cfg.phase === 'stage1',
+      onClick: () => {
+        if (activeQ.length === 0) {
+          fail(new Error('Add at least one active quiz question first.'));
+          return;
+        }
+        void run('/api/admin/stage1/start', {}, 'Stage 1 started. Squads in the waiting room are now in the quiz.');
+      },
+    },
+    {
+      key: 'stage1_ended',
+      step: '02',
+      title: 'End Stage 1 & qualify',
+      desc: 'Seal answers, apply cutoff, publish verdicts',
+      icon: Flag,
+      active: cfg.phase === 'stage1_ended',
+      onClick: () => {
+        const cutoff = Number(cutoffInput) || 0;
+        confirm({
+          title: 'End Stage 1?',
+          description: `Open quiz sessions are sealed and graded. Squads with at least ${cutoff} points (and fewer than 3 strikes) are QUALIFIED for Stage 2; the rest are disqualified.`,
+          confirmLabel: 'End Stage 1',
+          danger: true,
+          onConfirm: () => run('/api/admin/stage1/finalize', { minScore: cutoff }, 'Stage 1 finalized and verdicts published.'),
+        });
+      },
+    },
+    {
+      key: 'stage2',
+      step: '03',
+      title: 'Start Stage 2 · Programs',
+      desc: `${activeC.length} programs · ${Math.round(cfg.stage2DurationSec / 60)} min · qualified only`,
+      icon: Play,
+      active: cfg.phase === 'stage2',
+      onClick: () => {
+        if (activeC.length === 0) {
+          fail(new Error('Add at least one active program first.'));
+          return;
+        }
+        void run('/api/admin/stage2/start', {}, 'Stage 2 started for qualified squads.');
+      },
+    },
+    {
+      key: 'completed',
+      step: '04',
+      title: 'End Stage 2',
+      desc: 'Seal and grade all code, finish event',
+      icon: Flag,
+      active: cfg.phase === 'completed',
+      onClick: () =>
+        confirm({
+          title: 'End Stage 2 and finish the event?',
+          description: 'All open program sessions are sealed and graded on the server. Squads move to the completion screen.',
+          confirmLabel: 'End Stage 2',
+          danger: true,
+          onConfirm: () => run('/api/admin/stage2/end', {}, 'Stage 2 ended. All code graded.'),
+        }),
+    },
+  ];
+
+  const recentViolations = teams
+    .flatMap((t) => (t.violations || []).map((v) => ({ ...v, teamName: t.teamName, teamCode: t.teamCode })))
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, 8);
+
+  return (
+    <div className="space-y-6">
+      <div className="grid lg:grid-cols-[1.3fr_1fr] gap-5">
+        <Panel
+          title="Live control"
+          subtitle={
+            <>
+              Phase: <span className="font-mono text-[#4ADE80]">{PHASE_LABELS[cfg.phase]}</span>
+            </>
+          }
+          actions={
+            <Badge className="bg-[#050806] border-[#22C55E]/25 text-[#9FB0A6]">
+              {snap.storage === 'supabase' ? (
+                <span className="inline-flex items-center gap-1">
+                  <Database className="w-3 h-3" /> Supabase
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1">
+                  <HardDrive className="w-3 h-3" /> Local file
+                </span>
+              )}
+            </Badge>
+          }
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+            <div className="flex items-center gap-3">
+              <Timer className="w-6 h-6 text-[#22C55E]" />
+              <div>
+                <div className="text-[11px] font-mono uppercase text-[#9FB0A6]">Stage timer</div>
+                <div
+                  className={`font-mono text-3xl font-bold ${
+                    remaining !== null && remaining < 60_000 ? 'text-red-300' : 'text-[#F1F5F2]'
+                  }`}
+                >
+                  {remaining === null ? '--:--' : formatClock(remaining)}
+                </div>
+              </div>
+            </div>
+            <div className="w-44">
+              <label htmlFor="cutoff" className="block text-[11px] font-mono uppercase text-[#9FB0A6] mb-1">
+                Stage 1 cutoff (pts)
+              </label>
+              <input
+                id="cutoff"
+                type="number"
+                value={cutoffInput}
+                onChange={(e) => setCutoffInput(e.target.value)}
+                className={`${inputCls} font-mono`}
+              />
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            {steps.map((s) => {
+              const Icon = s.icon;
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={s.onClick}
+                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                    s.active
+                      ? 'bg-[#12261A] border-[#22C55E]'
+                      : 'bg-[#050806] border-[#22C55E]/25 hover:border-[#22C55E]/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-mono text-[#4ADE80] mb-1">
+                    <span>STEP {s.step}</span>
+                    <Icon className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="text-sm font-bold text-[#F1F5F2]">{s.title}</div>
+                  <div className="text-xs text-[#9FB0A6] mt-1">{s.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-5 pt-4 border-t border-[#22C55E]/15 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={btnGhost}
+              onClick={() =>
+                confirm({
+                  title: 'Back to the waiting room?',
+                  description: 'Open stage screens lock and everyone returns to the waiting room. Scores are kept.',
+                  confirmLabel: 'Set waiting room',
+                  danger: true,
+                  onConfirm: () => run('/api/admin/phase', { phase: 'waiting' }, 'Phase set to waiting room.'),
+                })
+              }
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Waiting room
+            </button>
+            <button
+              type="button"
+              className={btnDanger}
+              onClick={() =>
+                confirm({
+                  title: 'Reset the event (keep squads)?',
+                  description:
+                    'Clears every answer, program, score, strike and result, and goes back to the waiting room. Registered squads stay so they can play again.',
+                  confirmLabel: 'Reset scores',
+                  danger: true,
+                  onConfirm: () => run('/api/admin/reset', { removeTeams: false }, 'Event reset. Squads kept.'),
+                })
+              }
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset scores
+            </button>
+            <button
+              type="button"
+              className={btnDanger}
+              onClick={() =>
+                confirm({
+                  title: 'Wipe everything for a new event?',
+                  description:
+                    'Deletes ALL squads, answers, programs submitted and results. Questions, programs and settings stay. This cannot be undone.',
+                  confirmLabel: 'Wipe all squads',
+                  danger: true,
+                  onConfirm: () => run('/api/admin/reset', { removeTeams: true }, 'All squads and results removed.'),
+                })
+              }
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Wipe squads
+            </button>
+          </div>
+        </Panel>
+
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-3">
+            <StatCard
+              label="Squads"
+              value={`${teams.length}${cfg.maxTeams ? ` / ${cfg.maxTeams}` : ''}`}
+            />
+            <StatCard label="Access code" value={<span className="font-mono">{cfg.accessCode}</span>} tone="green" />
+            <StatCard label="S1 answering" value={s1Answering} tone="amber" />
+            <StatCard label="S1 submitted" value={s1Submitted} tone="green" />
+            <StatCard label="Qualified" value={qualified} tone="green" />
+            <StatCard label="Disqualified" value={dq} tone="red" />
+            <StatCard label="S2 submitted" value={s2Submitted} tone="green" />
+            <StatCard label="With strikes" value={struck} tone={struck ? 'amber' : 'plain'} />
+          </div>
+          <div className="text-[11px] font-mono text-[#6B7C72]">
+            Max raw score: Stage 1 {s1Max} pts + speed bonus {cfg.stage1SpeedBonus ?? 150} · Stage 2 {s2Max} pts +
+            speed bonus {cfg.stage2SpeedBonus ?? 200}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-5">
+        <Panel title="Top 5 right now" padded={false}>
+          {results.length === 0 ? (
+            <div className="p-6 text-sm text-[#9FB0A6]">No submissions yet.</div>
+          ) : (
+            <ul className="divide-y divide-[#22C55E]/10">
+              {results.slice(0, 5).map((r, i) => (
+                <li key={r.teamCode} className="px-5 py-3 flex items-center justify-between gap-3 text-sm">
+                  <span className="flex items-center gap-3">
+                    <span className="font-mono text-[#4ADE80] w-6">#{i + 1}</span>
+                    <span className="font-semibold">{r.teamName}</span>
+                    <Badge className={qualificationBadgeClasses(r.qualificationStatus)}>{r.qualificationStatus}</Badge>
+                  </span>
+                  <span className="font-mono font-bold text-[#86EFAC]">{r.totalScore}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+        <Panel title="Proctoring feed" subtitle="Latest anti-cheat strikes" padded={false}>
+          {recentViolations.length === 0 ? (
+            <div className="p-6 text-sm text-[#9FB0A6]">No violations logged.</div>
+          ) : (
+            <ul className="divide-y divide-[#22C55E]/10">
+              {recentViolations.map((v, i) => (
+                <li key={`${v.teamCode}-${v.timestamp}-${i}`} className="px-5 py-2.5 text-xs flex flex-wrap gap-x-3 gap-y-1">
+                  <span className="font-mono text-[#9FB0A6]">{new Date(v.timestamp).toLocaleTimeString()}</span>
+                  <span className="font-semibold text-[#F1F5F2]">{v.teamName}</span>
+                  <span className="text-amber-200">
+                    S{v.stage} · {v.reason}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+    </div>
+  );
+};

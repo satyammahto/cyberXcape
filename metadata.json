@@ -1,0 +1,6 @@
+{
+  "name": "TECH ARENA 2.0 — CYBERXCAPE",
+  "description": "Two-stage Cybersecurity & Networks and Code Debugging competition arena with server-verified grading and an Admin ID/Password operations console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
