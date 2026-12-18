@@ -20,7 +20,10 @@ create table if not exists public.arena_settings (
   stage1_cutoff_score   integer default 100,
   access_code           text default 'CYBER26',
   max_teams             integer default 0,
-  shuffle_questions     boolean default false,
+  shuffle_questions     boolean default true,
+  shuffle_options       boolean default true,
+  shuffle_challenges    boolean default true,
+  max_strikes           integer default 3,
   stage1_speed_bonus    integer default 150,
   stage2_speed_bonus    integer default 200,
   stage1_started_at_ms  bigint,
@@ -42,6 +45,7 @@ create table if not exists public.arena_questions (
   points           integer not null default 50,
   negative_points  integer not null default 0,
   explanation      text not null default '',
+  lock_options     boolean not null default false,
   is_active        boolean not null default true
 );
 
@@ -67,6 +71,7 @@ create table if not exists public.arena_teams (
   team_name                text not null,
   team_mode                text not null default 'solo' check (team_mode in ('solo','duo')),
   member_names             jsonb not null default '[]'::jsonb,
+  join_pin                 text,
   access_granted           boolean not null default true,
   qualification_status     text not null default 'PENDING'
                            check (qualification_status in ('PENDING','QUALIFIED','DISQUALIFIED')),
@@ -108,13 +113,29 @@ create table if not exists public.arena_results (
   total_elapsed_ms         bigint not null default 0
 );
 
+-- Single-instance startup lock & heartbeat (detects concurrent servers sharing this DB)
+create table if not exists public.arena_runtime (
+  id            smallint primary key default 1 check (id = 1),
+  instance_id   text not null,
+  heartbeat_at  timestamptz not null default now()
+);
+
+-- Migrations for existing databases (safe to re-run)
+alter table public.arena_teams     add column if not exists join_pin           text;
+alter table public.arena_settings  add column if not exists shuffle_options    boolean default true;
+alter table public.arena_settings  add column if not exists shuffle_challenges boolean default true;
+alter table public.arena_settings  add column if not exists max_strikes        integer default 3;
+alter table public.arena_questions add column if not exists lock_options       boolean not null default false;
+alter table public.arena_settings  alter column shuffle_questions set default true;
+
 -- Lock everything down: RLS on, no policies, no grants for public roles.
 alter table public.arena_settings   enable row level security;
 alter table public.arena_questions  enable row level security;
 alter table public.arena_challenges enable row level security;
 alter table public.arena_teams      enable row level security;
 alter table public.arena_results    enable row level security;
+alter table public.arena_runtime    enable row level security;
 
 revoke all on public.arena_settings, public.arena_questions, public.arena_challenges,
-              public.arena_teams, public.arena_results
+              public.arena_teams, public.arena_results, public.arena_runtime
   from anon, authenticated;

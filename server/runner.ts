@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { ChallengeTestCase, DiagnosticCaseResult } from '../src/types/cyberxcape.ts';
 
@@ -43,8 +44,11 @@ if (PERMISSION_FLAGS.length === 0) {
   );
 }
 
-// Limit how many sandboxes run at once so a burst of submissions can't starve the server.
-const MAX_CONCURRENT = 4;
+// Scale sandbox workers to available CPU parallelism while bounding server load.
+const MAX_CONCURRENT = Math.max(
+  2,
+  typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length
+);
 let running = 0;
 const waiters: Array<() => void> = [];
 

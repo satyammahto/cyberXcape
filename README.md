@@ -39,11 +39,12 @@ On first boot the server copies the default 15 questions and 4 programs into the
 
 | Table | What it holds |
 |---|---|
-| `arena_settings` | One row: phase, timers, access code, cutoff, max squads, shuffle, speed bonuses, logos |
-| `arena_questions` | Stage 1 MCQs: prompt, options, correct index, points, negative marks, active flag, order |
+| `arena_settings` | One row: phase, timers, access code, cutoff, max squads, shuffle flags (question/options/programs), max strikes, speed bonuses, logos |
+| `arena_questions` | Stage 1 MCQs: prompt, options, correct index, points, negative marks, option shuffle lock, active flag, order |
 | `arena_challenges` | Stage 2 programs: description, starter code, reference solution, test cases (JSON), points |
-| `arena_teams` | Squads: members, solo or duo, status, strikes and violation log, timestamps, saved answers/code |
+| `arena_teams` | Squads: members, solo or duo, 4-digit join PIN, status, strikes and violation log, timestamps, saved answers/code |
 | `arena_results` | Graded result per squad: stage scores, correct count, tests passed, times, HMAC proofs, total |
+| `arena_runtime` | Single-row runtime lock (`id = 1`) used to detect if multiple server containers are sharing the database |
 
 You can browse or export any of these from the Supabase Table Editor.
 
@@ -82,13 +83,26 @@ Admin: End Stage 2 ───────────────► All code gra
 |---|---|
 | Dashboard | Stage timer, start or end each stage, cutoff, live stats, top 5, proctoring feed, waiting room, reset or wipe |
 | Participants | Search and filter, admit or pause, qualify or disqualify, remove; **View** opens every answer (picked vs correct), each program's code with **Run all tests**, and the strike log |
-| Stage 1 · Quiz | Add, edit, duplicate, hide or delete questions, 2–6 options, points, negative marks, order; bulk import from JSON |
+| Stage 1 · Quiz | Add, edit, duplicate, hide or delete questions, 2–6 options, points, negative marks, lock option order; import from PDF or bulk JSON |
 | Stage 2 · Programs | Add or edit programs: description, starter code, reference solution, test cases (JSON args → expected, visible or hidden); **Run reference solution** checks your tests |
-| Results | Overall, Stage 1 or Stage 2 ranking, integrity check (HMAC proof), CSV export |
+| Results | Overall, Stage 1 or Stage 2 ranking, integrity check (HMAC proof), Regrade Stage 1/2, per-question accuracy chart, Leaderboard / Answer Matrix / Stage 2 Tests CSV exports |
 | Winners | Podium of the top 3 eligible squads |
-| Settings | Access code, max squads, durations, cutoff, shuffle questions, speed bonuses, logos |
+| Settings | Access code, max squads, max anti-cheat strikes, durations, cutoff, question/option/program shuffle flags, speed bonuses, logos |
 
 While a stage is live you can still fix the wording of its questions or programs. Adding, removing or hiding them is blocked until that stage ends, so squads' saved answers stay valid.
+
+## Importing questions from a PDF
+
+In **Admin → Stage 1 · Quiz → Import from PDF**, organizers can upload any PDF up to **15 MB** (verified by MIME type and `%PDF-` magic header) and review/edit every extracted question before saving it to the quiz bank.
+
+- **With `GEMINI_API_KEY` set:** the server uses Gemini (`ai.interactions.create`) to extract questions, options, categories, and answers cleanly — including multi-column or scanned image PDFs. If Gemini returns an error, it automatically falls back to the built-in parser.
+- **Without `GEMINI_API_KEY`:** the built-in rule-based parser handles standard text PDFs using:
+  - Question prefixes: `1.`, `1)`, `Q1)`, `Q1.`, `Question 1:`
+  - Options: `A)`, `(a)`, `a.`, `A.` (single-column or inline on one line)
+  - Answers: inline lines (`Answer: B`, `Ans - C`) or a trailing `Answer Key:` block (`1-B, 2-D`)
+- **Review step:** questions missing a detected answer or matching existing prompts are flagged in the preview modal so you can pick the right option, edit wording, adjust default points/negative marks, or delete rows before confirming import.
+
+See [`DEPLOY.md`](DEPLOY.md) for production Cloud Run single-instance settings.
 
 ## Architecture
 

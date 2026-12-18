@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Code2,
   FileQuestion,
@@ -39,7 +40,15 @@ const NAV: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ clas
 ];
 
 const EMPTY_SNAPSHOT: AdminSnapshot = {
-  eventConfig: { phase: 'waiting', stage1DurationSec: 1800, stage2DurationSec: 2700 },
+  eventConfig: {
+    phase: 'waiting',
+    stage1DurationSec: 1800,
+    stage2DurationSec: 2700,
+    shuffleQuestions: true,
+    shuffleOptions: true,
+    shuffleChallenges: true,
+    maxStrikes: 3,
+  },
   branding: {},
   teams: [],
   results: [],
@@ -48,6 +57,9 @@ const EMPTY_SNAPSHOT: AdminSnapshot = {
   challenges: [],
   storage: 'file',
   serverNowMs: Date.now(),
+  onlineByStage: { waiting: 0, stage1: 0, stage2: 0, total: 0 },
+  dbStatus: { kind: 'file', pendingWrites: 0, lastError: null },
+  multiInstanceConflict: { active: false, otherInstanceId: null, detectedAt: null },
 };
 
 export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ onBackToPublic, onBrandingUpdated }) => {
@@ -296,7 +308,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ onBackToPubl
     );
   }
 
-  const tabProps = { snap, api, notify, fail, confirm: setConfirmAction, serverOffsetMs };
+  const tabProps = { snap, api, adminToken, notify, fail, confirm: setConfirmAction, serverOffsetMs };
 
   return (
     <div className="min-h-screen bg-[#050806] text-[#F1F5F2] flex flex-col">
@@ -416,6 +428,40 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ onBackToPubl
         </nav>
 
         <main className="flex-1 min-w-0 p-4 sm:p-6 space-y-4">
+          {snap.multiInstanceConflict?.active && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl border border-red-500/60 bg-red-950/70 text-red-200 text-xs flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold uppercase tracking-wide text-red-100">
+                  Two servers are running, data will conflict
+                </div>
+                <div className="text-red-200/90 mt-0.5">
+                  Another active server instance{snap.multiInstanceConflict.otherInstanceId ? ` (${snap.multiInstanceConflict.otherInstanceId})` : ''} updated the runtime lock. Set Cloud Run max-instances to 1 so SSE and grading stay in a single process.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {snap.dbStatus?.lastError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl border border-red-500/60 bg-red-950/60 text-red-200 text-xs flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold uppercase tracking-wide text-red-100">
+                  Database sync error
+                </div>
+                <div className="text-red-200/90 mt-0.5">
+                  {snap.dbStatus.lastError} ({snap.dbStatus.pendingWrites} pending writes)
+                </div>
+              </div>
+            </div>
+          )}
+
           {(actionMsg || actionErr) && (
             <div
               role="status"

@@ -26,11 +26,12 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-test-'));
   const stateFile = path.join(tmpDir, 'state.json');
 
-  const { app } = createCyberxcapeApp({
+  const { app, close } = createCyberxcapeApp({
     adminId: 'TESTADMIN',
     adminPassword: 'testpassword123',
     hmacSecret: 'integration-test-secret',
     stateFile,
+    strikeCooldownMs: 0,
   });
 
   const server = app.listen(0, '127.0.0.1');
@@ -82,13 +83,15 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     assert.equal(startS1.status, 200);
     assert.equal(startS1.data.eventConfig.phase, 'stage1');
 
-    // 3. Squad A answers Q1 & submits Stage 1 -> enters post-quiz waiting (still phase 'stage1')
+    // 3. Squad A answers Q1 (looking up displayed index of correct answer 'Network Layer (Layer 3)') & submits Stage 1
     const qA = await apiJson(baseUrl, '/api/stages/1/questions', { token: tokenA });
     assert.equal(qA.status, 200);
+    const q1Item = qA.data.questions.find((q: { id: string }) => q.id === 'q1');
+    const q1DisplayedIdx = q1Item.options.indexOf('Network Layer (Layer 3)');
     const subA = await apiJson(baseUrl, '/api/stages/1/submit', {
       method: 'POST',
       token: tokenA,
-      body: { answers: { q1: 1 } },
+      body: { answers: { q1: q1DisplayedIdx } },
     });
     assert.equal(subA.status, 200);
     assert.ok(subA.data.team.stage1SubmittedAtMs);
@@ -214,7 +217,11 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     const httpEnterRes = await fetch(`${baseUrl}/api/participant/enter`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accessCode: 'CYBER26', teamName: 'Alpha Squad' }),
+      body: JSON.stringify({
+        accessCode: 'CYBER26',
+        teamName: 'Alpha Squad',
+        joinPin: aEnter.data.joinPin,
+      }),
     });
     const setCookie = httpEnterRes.headers.get('set-cookie') || '';
     assert.match(setCookie, /HttpOnly/i);
@@ -232,9 +239,9 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     const queryTokenStream = await fetch(`${baseUrl}/api/admin/stream?token=${encodeURIComponent(adminToken)}`);
     assert.equal(queryTokenStream.status, 401);
 
-    // 10. Rate limit on /api/admin/login throttles repeated bad attempts with 429
+    // 10. Rate limit on /api/admin/login throttles repeated bad attempts after 30/min with 429
     let hit429 = false;
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 35; i += 1) {
       const r = await apiJson(baseUrl, '/api/admin/login', {
         method: 'POST',
         body: { adminId: 'TESTADMIN', password: 'wrong' },
@@ -246,6 +253,7 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     }
     assert.equal(hit429, true);
   } finally {
+    close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -433,11 +441,13 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
     const lockedDelete = await apiJson(baseUrl, `/api/admin/questions/${newQ}`, { method: 'DELETE', token: admin });
     assert.equal(lockedDelete.status, 409);
 
-    // Wrong answer on the new question -> -5
+    // Wrong answer on the new question -> find displayed index of '3' (original index 0) -> -5
+    const newQItem = qs.data.questions.find((q: { id: string }) => q.id === newQ);
+    const displayedWrongIdx = newQItem.options.indexOf('3');
     const submit = await apiJson(baseUrl, '/api/stages/1/submit', {
       method: 'POST',
       token,
-      body: { answers: { [newQ]: 0 } },
+      body: { answers: { [newQ]: displayedWrongIdx } },
     });
     assert.equal(submit.data.team.stage1Score, -5);
 
@@ -471,3 +481,496 @@ test('Admin manages the question bank, programs, settings, drill-down and reset'
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Rate limiters allow 120+ squads from 1 IP while throttling per-squad spam', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-ratelimit-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'ratelimit-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Simulate 120 unique squads entering from the same IP (shared Wi-Fi)
+    const results = await Promise.all(
+      Array.from({ length: 120 }, (_, i) =>
+        apiJson(baseUrl, '/api/participant/enter', {
+          method: 'POST',
+          body: { accessCode: 'CYBER26', teamName: `WifiSquad_${i}` },
+        })
+      )
+    );
+    assert.equal(results.every((r) => r.status === 200), true);
+
+    // Same teamName + accessCode is capped at 10 attempts/min (11th -> 429)
+    let squad429 = false;
+    for (let i = 0; i < 12; i += 1) {
+      const r = await apiJson(baseUrl, '/api/participant/enter', {
+        method: 'POST',
+        body: { accessCode: 'CYBER26', teamName: 'SpamSquad', joinPin: '0000' },
+      });
+      if (r.status === 429) {
+        squad429 = true;
+        break;
+      }
+    }
+    assert.equal(squad429, true);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Squad PIN, solo/duo member caps, admin PIN reset, and anti-cheat 10s team cooldown', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-pin-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'pin-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const adminLogin = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const adminToken = adminLogin.data.token as string;
+
+    // Duo squad creation returns 4-digit PIN
+    const creator = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'DuoTeam', teamMode: 'duo', memberName: 'Alice' },
+    });
+    assert.equal(creator.status, 200);
+    assert.equal(creator.data.created, true);
+    assert.match(String(creator.data.joinPin), /^\d{4}$/);
+    const pin1 = creator.data.joinPin as string;
+
+    // Missing PIN or wrong PIN returns 403 needsPin
+    const missingPin = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'DuoTeam', memberName: 'Bob' },
+    });
+    assert.equal(missingPin.status, 403);
+    assert.equal(missingPin.data.needsPin, true);
+
+    const wrongPin = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'DuoTeam', memberName: 'Bob', joinPin: '9999' === pin1 ? '8888' : '9999' },
+    });
+    assert.equal(wrongPin.status, 403);
+    assert.equal(wrongPin.data.needsPin, true);
+
+    // Correct PIN admits Member 2
+    const partner = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'DuoTeam', memberName: 'Bob', joinPin: pin1 },
+    });
+    assert.equal(partner.status, 200);
+    assert.equal(partner.data.created, false);
+    assert.deepEqual(partner.data.team.memberNames, ['Alice', 'Bob']);
+
+    // 3rd distinct member is rejected for duo squad
+    const third = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'DuoTeam', memberName: 'Charlie', joinPin: pin1 },
+    });
+    assert.equal(third.status, 403);
+
+    // Solo squad caps at 1 member
+    const solo1 = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'SoloTeam', teamMode: 'solo', memberName: 'SoloOne' },
+    });
+    const solo2 = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'SoloTeam', memberName: 'SoloIntruder', joinPin: solo1.data.joinPin },
+    });
+    assert.equal(solo2.status, 403);
+
+    // Admin resets PIN for DuoTeam; partner re-join with old PIN fails, new PIN works
+    const resetPinRes = await apiJson(baseUrl, `/api/admin/teams/${creator.data.team.teamCode}/reset-pin`, {
+      method: 'POST',
+      token: adminToken,
+    });
+    assert.equal(resetPinRes.status, 200);
+    const newPin = resetPinRes.data.joinPin as string;
+    assert.match(newPin, /^\d{4}$/);
+    if (newPin !== pin1) {
+      const oldRejoin = await apiJson(baseUrl, '/api/participant/enter', {
+        method: 'POST',
+        body: { accessCode: 'CYBER26', teamName: 'DuoTeam', memberName: 'Bob', joinPin: pin1 },
+      });
+      assert.equal(oldRejoin.status, 403);
+    }
+    const newRejoin = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'DuoTeam', memberName: 'Bob', joinPin: newPin },
+    });
+    assert.equal(newRejoin.status, 200);
+
+    // Default 10s anti-cheat strike cooldown ignores rapid back-to-back strikes from duo members
+    await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: adminToken });
+    const s1 = await apiJson(baseUrl, '/api/anti-cheat/strike', {
+      method: 'POST',
+      token: creator.data.token,
+      body: { stage: 1, reason: 'Tab hidden > 2s' },
+    });
+    assert.equal(s1.data.strikeCount, 1);
+    const s2 = await apiJson(baseUrl, '/api/anti-cheat/strike', {
+      method: 'POST',
+      token: partner.data.token,
+      body: { stage: 1, reason: 'Tab hidden > 2s' },
+    });
+    assert.equal(s2.data.ignored, true);
+    assert.equal(s2.data.cooldown, true);
+    assert.equal(s2.data.strikeCount, 1);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Lifecycle guards, stage timer reset on restart/waiting, and +5 min timer extension', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-lifecycle-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'lifecycle-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const adminLogin = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = adminLogin.data.token as string;
+
+    const sq1 = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'TimerSquad' },
+    });
+
+    // Cannot start Stage 2 from waiting, nor end Stage 2 when not in stage2
+    assert.equal((await apiJson(baseUrl, '/api/admin/stage2/start', { method: 'POST', token: admin })).status, 409);
+    assert.equal((await apiJson(baseUrl, '/api/admin/stage2/end', { method: 'POST', token: admin })).status, 409);
+
+    // Start Stage 1
+    const st1 = await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin });
+    assert.equal(st1.status, 200);
+    const firstStart = st1.data.eventConfig.stage1StartedAtMs as number;
+
+    // Starting Stage 1 again without restart: true returns 409
+    assert.equal((await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin })).status, 409);
+
+    // Returning to waiting room clears unsubmitted team's stage1StartedAtMs
+    await apiJson(baseUrl, '/api/admin/phase', { method: 'POST', token: admin, body: { phase: 'waiting' } });
+    const sessWaiting = await apiJson(baseUrl, '/api/participant/session', { token: sq1.data.token });
+    assert.equal(sessWaiting.data.team.stage1StartedAtMs, null);
+
+    // Restarting Stage 1 sets a fresh start time
+    await new Promise((r) => setTimeout(r, 15));
+    const st1Restart = await apiJson(baseUrl, '/api/admin/stage1/start', {
+      method: 'POST',
+      token: admin,
+      body: { restart: true },
+    });
+    assert.equal(st1Restart.status, 200);
+    assert.ok(st1Restart.data.eventConfig.stage1StartedAtMs > firstStart);
+
+    // Extend timer adds minutes
+    const ext = await apiJson(baseUrl, '/api/admin/timer/extend', {
+      method: 'POST',
+      token: admin,
+      body: { stage: 1, addMinutes: 5 },
+    });
+    assert.equal(ext.status, 200);
+    assert.equal(ext.data.eventConfig.stage1DurationSec, 1800 + 300);
+
+    // Cannot start Stage 2 while in stage1
+    assert.equal((await apiJson(baseUrl, '/api/admin/stage2/start', { method: 'POST', token: admin })).status, 409);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Stage 1 option shuffling (5 behaviors): deterministic/varied, zero leakage, accurate scoring, canonical drafts/detail, lockOptions', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-shuffle-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'shuffle-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const adminLogin = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = adminLogin.data.token as string;
+    const allQs = adminLogin.data.snapshot.questions as Array<{
+      id: string;
+      options: string[];
+      correctIndex: number;
+      points: number;
+    }>;
+
+    // Add a question with lockOptions: true
+    const lockedRes = await apiJson(baseUrl, '/api/admin/questions', {
+      method: 'POST',
+      token: admin,
+      body: {
+        prompt: 'Locked option order question',
+        options: ['First', 'Second', 'Third', 'All of the above'],
+        correctIndex: 3,
+        points: 50,
+        lockOptions: true,
+      },
+    });
+    const lockedQId = lockedRes.data.question.id as string;
+
+    // Register 6 squads so at least two have different option orders
+    const squads = [];
+    for (let i = 0; i < 6; i += 1) {
+      const e = await apiJson(baseUrl, '/api/participant/enter', {
+        method: 'POST',
+        body: { accessCode: 'CYBER26', teamName: `ShuffleTeam_${i}` },
+      });
+      squads.push(e.data);
+    }
+
+    await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin });
+
+    const seenQ1Orders = new Set<string>();
+    for (const sq of squads) {
+      const qRes = await apiJson(baseUrl, '/api/stages/1/questions', { token: sq.token });
+      const qList = qRes.data.questions as Array<{ id: string; options: string[] }>;
+
+      // 1 & 2: Never leaks correctIndex or permutation metadata
+      for (const item of qList) {
+        assert.equal('correctIndex' in item, false);
+        assert.equal('permutation' in item, false);
+      }
+
+      const q1Displayed = qList.find((item) => item.id === 'q1')!;
+      seenQ1Orders.add(JSON.stringify(q1Displayed.options));
+
+      // 5: lockOptions: true preserves original order ['First', 'Second', 'Third', 'All of the above']
+      const lockedDisplayed = qList.find((item) => item.id === lockedQId)!;
+      assert.deepEqual(lockedDisplayed.options, ['First', 'Second', 'Third', 'All of the above']);
+    }
+    // 1: Options actually differ across squads when shuffleOptions is enabled
+    assert.ok(seenQ1Orders.size >= 2);
+
+    // 3 & 4: Submit displayed index of correct answer for squad 0 -> graded accurately & stored in canonical original index
+    const sq0 = squads[0];
+    const sq0Qs = await apiJson(baseUrl, '/api/stages/1/questions', { token: sq0.token });
+    const q1Admin = allQs.find((q) => q.id === 'q1')!;
+    const correctText = q1Admin.options[q1Admin.correctIndex];
+    const sq0Q1 = sq0Qs.data.questions.find((q: { id: string }) => q.id === 'q1');
+    const displayedIdx = sq0Q1.options.indexOf(correctText);
+
+    // Save draft using displayed index; GET questions maps draft back to displayed index
+    const draftRes = await apiJson(baseUrl, '/api/stages/1/draft', {
+      method: 'POST',
+      token: sq0.token,
+      body: { questionId: 'q1', optionIndex: displayedIdx },
+    });
+    assert.equal(draftRes.data.draftAnswers.q1, displayedIdx);
+
+    const sq0Session = await apiJson(baseUrl, '/api/participant/session', { token: sq0.token });
+    assert.equal(sq0Session.data.team.stage1Draft.q1, displayedIdx);
+
+    const sub = await apiJson(baseUrl, '/api/stages/1/submit', {
+      method: 'POST',
+      token: sq0.token,
+      body: { answers: {} },
+    });
+    assert.equal(sub.status, 200);
+    assert.ok((sub.data.team.stage1Score as number) >= q1Admin.points);
+
+    // Admin drill-down & analytics see original canonical correctIndex
+    const detail = await apiJson(baseUrl, `/api/admin/teams/${sq0.team.teamCode}/detail`, { token: admin });
+    const q1Detail = detail.data.stage1.find((d: { questionId: string }) => d.questionId === 'q1');
+    assert.equal(q1Detail.selectedIndex, q1Admin.correctIndex);
+    assert.equal(q1Detail.isCorrect, true);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 concurrent 202 grading, and production secret fail-fast', async () => {
+  // Production fail-fast check
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevSecret = process.env.CYBERXCAPE_HMAC_SECRET;
+  const prevPass = process.env.ADMIN_PASSWORD;
+  process.env.NODE_ENV = 'production';
+  process.env.CYBERXCAPE_HMAC_SECRET = 'MY_HMAC_SECRET';
+  process.env.ADMIN_PASSWORD = 'valid-admin-password-123';
+  try {
+    assert.throws(() => createCyberxcapeApp(), /CYBERXCAPE_HMAC_SECRET/i);
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+    if (prevSecret === undefined) delete process.env.CYBERXCAPE_HMAC_SECRET;
+    else process.env.CYBERXCAPE_HMAC_SECRET = prevSecret;
+    if (prevPass === undefined) delete process.env.ADMIN_PASSWORD;
+    else process.env.ADMIN_PASSWORD = prevPass;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-regrade-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'regrade-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const adminLogin = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = adminLogin.data.token as string;
+    const questions = adminLogin.data.snapshot.questions;
+    const challenges = adminLogin.data.snapshot.challenges;
+
+    // Disable shuffleOptions for straightforward index checks + 0 cutoff
+    await apiJson(baseUrl, '/api/admin/settings', {
+      method: 'POST',
+      token: admin,
+      body: { shuffleOptions: false, stage1CutoffScore: 0, stage1SpeedBonus: 0, stage2SpeedBonus: 0 },
+    });
+
+    const enter = await apiJson(baseUrl, '/api/participant/enter', {
+      method: 'POST',
+      body: { accessCode: 'CYBER26', teamName: 'RegradeSquad' },
+    });
+    const token = enter.data.token as string;
+
+    await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin });
+    await apiJson(baseUrl, '/api/stages/1/submit', {
+      method: 'POST',
+      token,
+      body: { answers: { q1: 0 } }, // originally wrong (correct is 1 -> '443')
+    });
+    await apiJson(baseUrl, '/api/admin/stage1/finalize', {
+      method: 'POST',
+      token: admin,
+      body: { minScore: 0 },
+    });
+
+    // Update q1 correctIndex to 0, then regrade Stage 1
+    const q1 = questions.find((q: { id: string }) => q.id === 'q1');
+    await apiJson(baseUrl, '/api/admin/questions', {
+      method: 'POST',
+      token: admin,
+      body: { ...q1, correctIndex: 0 },
+    });
+    const regrade1 = await apiJson(baseUrl, '/api/admin/regrade', {
+      method: 'POST',
+      token: admin,
+      body: { stage: 1 },
+    });
+    assert.equal(regrade1.status, 200);
+    assert.equal(regrade1.data.regradedCount, 1);
+
+    const detailsRes = await apiJson(baseUrl, '/api/admin/results/details', { token: admin });
+    assert.equal(detailsRes.status, 200);
+    const q1Stat = detailsRes.data.questionStats.find((s: { questionId: string }) => s.questionId === 'q1');
+    assert.equal(q1Stat.correctCount, 1);
+    assert.equal(q1Stat.accuracyPct, 100);
+
+    // Stage 2: test concurrent double-submit returns 200 & 202
+    await apiJson(baseUrl, '/api/admin/stage2/start', { method: 'POST', token: admin });
+    const c1 = challenges[0];
+    const [sub1, sub2] = await Promise.all([
+      apiJson(baseUrl, '/api/stages/2/submit', {
+        method: 'POST',
+        token,
+        body: { codeMap: { [c1.id]: c1.referenceSolution } },
+      }),
+      apiJson(baseUrl, '/api/stages/2/submit', {
+        method: 'POST',
+        token,
+        body: { codeMap: { [c1.id]: c1.referenceSolution } },
+      }),
+    ]);
+    const statuses = [sub1.status, sub2.status].sort();
+    assert.deepEqual(statuses, [200, 202]);
+
+    await apiJson(baseUrl, '/api/admin/stage2/end', { method: 'POST', token: admin });
+
+    // Edit challenge points and regrade Stage 2
+    await apiJson(baseUrl, '/api/admin/challenges', {
+      method: 'POST',
+      token: admin,
+      body: { ...c1, points: 500 },
+    });
+    const regrade2 = await apiJson(baseUrl, '/api/admin/regrade', {
+      method: 'POST',
+      token: admin,
+      body: { stage: 2 },
+    });
+    assert.equal(regrade2.status, 200);
+    assert.equal(regrade2.data.regradedCount, 1);
+
+    const snap = await apiJson(baseUrl, '/api/admin/session', { token: admin });
+    assert.equal(snap.data.snapshot.results[0].stage2Score, 500);
+    assert.equal(snap.data.snapshot.verificationMap[enter.data.team.teamCode], true);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -11,14 +11,32 @@ import type {
   EventConfigDoc,
   EventPhase,
   TeamDoc,
+  TeamMode,
 } from './types/cyberxcape';
 
 type AppRoute = 'landing' | 'waiting' | 'stage1' | 'stage2' | 'admin';
 
+export interface EnterArenaPayload {
+  accessCode: string;
+  teamName: string;
+  memberName?: string;
+  teamMode?: TeamMode;
+  joinPin?: string;
+}
+
+export class EnterArenaError extends Error {
+  readonly needsPin?: boolean;
+  constructor(message: string, needsPin?: boolean) {
+    super(message);
+    this.needsPin = needsPin;
+  }
+}
+
 function computeTargetRoute(team: TeamDoc | null, eventConfig: EventConfigDoc): AppRoute {
+  const maxStrikes = eventConfig.maxStrikes ?? 3;
   if (!team) return 'landing';
   if (!team.accessGranted) return 'waiting';
-  if (team.qualificationStatus === 'DISQUALIFIED' || team.strikeCount >= 3) {
+  if (team.qualificationStatus === 'DISQUALIFIED' || team.strikeCount >= maxStrikes) {
     return 'waiting';
   }
   if (eventConfig.phase === 'waiting') return 'waiting';
@@ -49,6 +67,7 @@ export default function App() {
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [transitionStage, setTransitionStage] = useState<1 | 2 | null>(null);
   const [pendingRoute, setPendingRoute] = useState<AppRoute | null>(null);
+  const [createdPinNotice, setCreatedPinNotice] = useState<string | null>(null);
   const routeRef = useRef<AppRoute>(route);
   routeRef.current = route;
 
@@ -181,10 +200,7 @@ export default function App() {
   }, [eventConfig, route, team, transitionStage]);
 
   const handleEnterArena = useCallback(
-    async (payload: {
-      accessCode: string;
-      teamName: string;
-    }) => {
+    async (payload: EnterArenaPayload) => {
       const res = await fetch('/api/participant/enter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -192,7 +208,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Vault entry rejected.');
+        throw new EnterArenaError(data.error || 'Vault entry rejected.', Boolean(data.needsPin));
       }
       if (typeof data.serverNowMs === 'number') {
         setServerOffsetMs(data.serverNowMs - Date.now());
@@ -201,6 +217,7 @@ export default function App() {
       setEventConfig(data.eventConfig);
       setTeam(data.team);
       setParticipantToken(data.token);
+      setCreatedPinNotice(data.created && data.joinPin ? String(data.joinPin) : null);
 
       const target = computeTargetRoute(data.team, data.eventConfig);
       if (target === 'stage1' || target === 'stage2') {
@@ -268,6 +285,9 @@ export default function App() {
         <WaitingRoomView
           team={team}
           phase={eventConfig.phase}
+          maxStrikes={eventConfig.maxStrikes ?? 3}
+          createdPin={createdPinNotice}
+          onDismissCreatedPin={() => setCreatedPinNotice(null)}
           collegeLogoUrl={branding.collegeLogoUrl}
           spcaLogoUrl={branding.spcaLogoUrl}
         />

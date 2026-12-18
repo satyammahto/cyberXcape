@@ -1,11 +1,14 @@
 import React from 'react';
-import { Award, Clock, ShieldAlert, ShieldCheck, Ban } from 'lucide-react';
+import { Award, Clock, ShieldAlert, ShieldCheck, Ban, KeyRound, X } from 'lucide-react';
 import type { EventPhase, TeamDoc } from '../types/cyberxcape';
 import { CollegeCrest, SpcaCrest } from './InstitutionalCrests';
 
 interface WaitingRoomViewProps {
   team: TeamDoc;
   phase: EventPhase;
+  maxStrikes?: number;
+  createdPin?: string | null;
+  onDismissCreatedPin?: () => void;
   collegeLogoUrl?: string | null;
   spcaLogoUrl?: string | null;
 }
@@ -13,11 +16,14 @@ interface WaitingRoomViewProps {
 export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
   team,
   phase,
+  maxStrikes = 3,
+  createdPin,
+  onDismissCreatedPin,
   collegeLogoUrl,
   spcaLogoUrl,
 }) => {
   const isDisqualified =
-    team.qualificationStatus === 'DISQUALIFIED' || team.strikeCount >= 3;
+    team.qualificationStatus === 'DISQUALIFIED' || team.strikeCount >= maxStrikes;
   const isQualified = team.qualificationStatus === 'QUALIFIED';
 
   let headline = 'Waiting Room — Awaiting Stage 1 Start';
@@ -135,7 +141,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
             className={`w-14 h-14 mx-auto rounded-full border flex items-center justify-center ${iconBgTone}`}
           >
             {tone === 'disqualified' ? (
-              team.strikeCount >= 3 ? (
+              team.strikeCount >= maxStrikes ? (
                 <ShieldAlert className="w-7 h-7" />
               ) : (
                 <Ban className="w-7 h-7" />
@@ -148,6 +154,35 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
               <ShieldCheck className="w-7 h-7" />
             )}
           </div>
+
+          {createdPin && (
+            <div className="bg-[#0F2417] border border-[#22C55E]/50 rounded-lg p-3.5 text-left flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs">
+                <KeyRound className="w-4 h-4 text-[#4ADE80] shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold text-[#86EFAC]">
+                    Squad registered! Your 4-digit Squad PIN is{' '}
+                    <span className="font-mono text-sm text-[#F1F5F2] tracking-widest px-1.5 py-0.5 rounded bg-[#050806] border border-[#22C55E]/35">
+                      {createdPin}
+                    </span>
+                  </div>
+                  <div className="text-[#9FB0A6] mt-1">
+                    Save this PIN and share it with your teammate ({team.teamMode === 'duo' ? 'Duo' : 'Solo'}) to join or reconnect.
+                  </div>
+                </div>
+              </div>
+              {onDismissCreatedPin && (
+                <button
+                  type="button"
+                  aria-label="Dismiss PIN notice"
+                  onClick={onDismissCreatedPin}
+                  className="text-[#9FB0A6] hover:text-[#F1F5F2] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2">
             <span
@@ -164,14 +199,21 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
           </div>
 
           <div className="bg-[#050806] border border-[#22C55E]/20 rounded-lg p-4 text-left space-y-1.5 text-xs font-mono">
-            <div className="text-[#86EFAC]">
-              Team: {team.teamName} ({team.teamCode})
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[#86EFAC]">
+              <span>
+                Team: {team.teamName} ({team.teamCode}) · {team.teamMode.toUpperCase()}
+              </span>
+              {team.joinPin && (
+                <span className="px-2 py-0.5 rounded bg-[#0F2417] border border-[#22C55E]/35 text-[#86EFAC]">
+                  PIN: {team.joinPin}
+                </span>
+              )}
             </div>
             {team.memberNames.length > 0 && (
               <div className="text-[#9FB0A6]">Operatives: {team.memberNames.join(' · ')}</div>
             )}
-            <div className={team.strikeCount >= 3 ? 'text-red-400' : 'text-[#9FB0A6]'}>
-              Proctoring Strikes: {team.strikeCount}/3
+            <div className={team.strikeCount >= maxStrikes ? 'text-red-400' : 'text-[#9FB0A6]'}>
+              Proctoring Strikes: {team.strikeCount}/{maxStrikes}
             </div>
             {phase === 'stage1' && team.stage1SubmittedAtMs && !isDisqualified && (
               <div className="text-[#4ADE80]">

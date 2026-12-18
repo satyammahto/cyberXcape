@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Copy, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
-import type { McqQuestionDoc } from '../../types/cyberxcape';
+import { AlertTriangle, Copy, FileText, Lock, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
+import type { McqQuestionDoc, PdfImportedQuestion, PdfImportPreviewResponse } from '../../types/cyberxcape';
 import { type AdminTabProps, Badge, EmptyState, Field, Panel, btnGhost, btnPrimary, inputCls } from './shared';
 
 type Draft = Omit<McqQuestionDoc, 'id'> & { id?: string };
@@ -14,6 +14,7 @@ const blankDraft = (position: number): Draft => ({
   points: 50,
   negativePoints: 0,
   explanation: '',
+  lockOptions: false,
   isActive: true,
 });
 
@@ -28,13 +29,26 @@ const IMPORT_EXAMPLE = `[
   }
 ]`;
 
-export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, confirm }) => {
+export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, notify, fail, confirm }) => {
   const { questions, eventConfig } = snap;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
   const [importReplace, setImportReplace] = useState(false);
+
+  // PDF import state
+  const [pdfOpen, setPdfOpen] = useState(false);
+  const [pdfParsing, setPdfParsing] = useState(false);
+  const [pdfSubmitting, setPdfSubmitting] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfSource, setPdfSource] = useState<'gemini' | 'rule-based' | null>(null);
+  const [pdfWarnings, setPdfWarnings] = useState<string[]>([]);
+  const [pdfRows, setPdfRows] = useState<PdfImportedQuestion[]>([]);
+  const [pdfPoints, setPdfPoints] = useState(50);
+  const [pdfNegative, setPdfNegative] = useState(0);
+  const [pdfReplace, setPdfReplace] = useState(false);
+
   const live = eventConfig.phase === 'stage1';
   const nextPos = questions.reduce((m, q) => Math.max(m, q.position), 0) + 1;
   const active = questions.filter((q) => q.isActive);
@@ -79,6 +93,82 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
     }
   };
 
+  const handlePdfFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPdfError(null);
+    setPdfParsing(true);
+    setPdfRows([]);
+    setPdfWarnings([]);
+    setPdfSource(null);
+
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const headers: Record<string, string> = {};
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+      const res = await fetch('/api/admin/questions/import-pdf', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<PdfImportPreviewResponse> & { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || `PDF upload failed (${res.status}).`);
+      }
+      setPdfSource(data.source ?? 'rule-based');
+      setPdfWarnings(Array.isArray(data.warnings) ? data.warnings : []);
+      setPdfRows(Array.isArray(data.questions) ? data.questions : []);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Unable to extract questions from PDF.');
+    } finally {
+      setPdfParsing(false);
+      e.target.value = '';
+    }
+  };
+
+  const missingAnswerCount = pdfRows.filter(
+    (r) =>
+      r.correctIndex === null ||
+      r.correctIndex < 0 ||
+      r.correctIndex >= r.options.filter((o) => o.trim().length > 0).length
+  ).length;
+  const invalidOptionsCount = pdfRows.filter(
+    (r) => !r.prompt.trim() || r.options.filter((o) => o.trim().length > 0).length < 2
+  ).length;
+
+  const confirmPdfImport = async () => {
+    if (pdfRows.length === 0 || missingAnswerCount > 0 || invalidOptionsCount > 0) return;
+    setPdfSubmitting(true);
+    setPdfError(null);
+    try {
+      const payload = pdfRows.map((r) => ({
+        category: r.category.trim() || 'General',
+        prompt: r.prompt.trim(),
+        options: r.options.map((o) => o.trim()).filter((o) => o.length > 0),
+        correctIndex: r.correctIndex as number,
+        points: r.points ?? pdfPoints,
+        negativePoints: r.negativePoints ?? pdfNegative,
+        explanation: r.explanation || '',
+        lockOptions: Boolean(r.lockOptions),
+      }));
+      const out = await api<{ added: number }>('/api/admin/questions/import', {
+        method: 'POST',
+        body: { questions: payload, replace: pdfReplace },
+      });
+      notify(`Imported ${out.added} questions from PDF.`);
+      setPdfOpen(false);
+      setPdfRows([]);
+      setPdfWarnings([]);
+      setPdfSource(null);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Import failed.');
+    } finally {
+      setPdfSubmitting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <Panel
@@ -89,6 +179,17 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
         padded={false}
         actions={
           <>
+            <button
+              type="button"
+              className={btnGhost}
+              onClick={() => {
+                setPdfError(null);
+                setPdfOpen(true);
+              }}
+              disabled={live}
+            >
+              <FileText className="w-3.5 h-3.5" /> Import from PDF
+            </button>
             <button type="button" className={btnGhost} onClick={() => setImportOpen(true)} disabled={live}>
               <Upload className="w-3.5 h-3.5" /> Bulk import
             </button>
@@ -99,7 +200,7 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
         }
       >
         {questions.length === 0 ? (
-          <EmptyState>No questions yet. Add one or bulk import.</EmptyState>
+          <EmptyState>No questions yet. Add one, import JSON, or import from a PDF.</EmptyState>
         ) : (
           <ul className="divide-y divide-[#22C55E]/10">
             {questions.map((q) => (
@@ -111,6 +212,11 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                     <Badge className="bg-[#0F2417] border-[#22C55E]/40 text-[#86EFAC]">+{q.points}</Badge>
                     {q.negativePoints > 0 && (
                       <Badge className="bg-red-950/50 border-red-500/40 text-red-300">-{q.negativePoints}</Badge>
+                    )}
+                    {q.lockOptions && (
+                      <Badge className="bg-[#050806] border-[#22C55E]/25 text-[#86EFAC]">
+                        <Lock className="w-2.5 h-2.5 inline mr-1" /> Locked options
+                      </Badge>
                     )}
                     {!q.isActive && <Badge className="bg-[#050806] border-amber-500/40 text-amber-300">hidden</Badge>}
                   </div>
@@ -125,7 +231,13 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                   </div>
                 </div>
                 <div className="flex flex-col sm:flex-row items-start gap-1.5 shrink-0">
-                  <button type="button" title="Edit" aria-label="Edit question" className={btnGhost} onClick={() => setDraft({ ...q, options: [...q.options] })}>
+                  <button
+                    type="button"
+                    title="Edit"
+                    aria-label="Edit question"
+                    className={btnGhost}
+                    onClick={() => setDraft({ ...q, options: [...q.options], lockOptions: Boolean(q.lockOptions) })}
+                  >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
                   <button
@@ -136,7 +248,13 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                     disabled={live}
                     onClick={() => {
                       const { id: _id, ...rest } = q;
-                      setDraft({ ...rest, options: [...q.options], position: nextPos, prompt: `${q.prompt} (copy)` });
+                      setDraft({
+                        ...rest,
+                        options: [...q.options],
+                        position: nextPos,
+                        prompt: `${q.prompt} (copy)`,
+                        lockOptions: Boolean(q.lockOptions),
+                      });
                     }}
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -240,6 +358,15 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                 </button>
               )}
             </div>
+            <label className="flex items-center gap-2 text-xs text-[#CBD5CE]">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.lockOptions)}
+                onChange={(e) => setDraft({ ...draft, lockOptions: e.target.checked })}
+                className="accent-[#22C55E]"
+              />
+              Lock option order (disable per-squad shuffling for options like &ldquo;All of the above&rdquo;)
+            </label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Field label="Category" htmlFor="q-cat">
                 <input id="q-cat" value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })} className={inputCls} />
@@ -295,6 +422,221 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
               </button>
               <button type="button" className={btnPrimary} disabled={!importText.trim()} onClick={() => void runImport()}>
                 Import
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {pdfOpen && (
+        <Modal title="Import quiz from PDF" wide onClose={() => setPdfOpen(false)}>
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-[#050806] border border-[#22C55E]/20 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-[#F1F5F2]">Upload PDF (max 15 MB)</div>
+                  <div className="text-[11px] text-[#9FB0A6]">
+                    Supports numbered questions (1., Q1)), options (A-D / a-d), inline Answer: lines, and trailing answer keys.
+                  </div>
+                </div>
+                <label className={`${btnPrimary} cursor-pointer`}>
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{pdfParsing ? 'Extracting...' : 'Choose PDF file'}</span>
+                  <input
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    aria-label="Upload quiz PDF"
+                    disabled={pdfParsing}
+                    onChange={(e) => void handlePdfFileChange(e)}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[#22C55E]/10">
+                <Field label="Default points" htmlFor="pdf-pts">
+                  <input
+                    id="pdf-pts"
+                    type="number"
+                    min={0}
+                    value={pdfPoints}
+                    onChange={(e) => setPdfPoints(Number(e.target.value) || 0)}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Default negative marks" htmlFor="pdf-neg">
+                  <input
+                    id="pdf-neg"
+                    type="number"
+                    min={0}
+                    value={pdfNegative}
+                    onChange={(e) => setPdfNegative(Number(e.target.value) || 0)}
+                    className={inputCls}
+                  />
+                </Field>
+                <div className="flex items-end pb-2">
+                  <label className="flex items-center gap-2 text-xs text-[#CBD5CE]">
+                    <input
+                      type="checkbox"
+                      checked={pdfReplace}
+                      onChange={(e) => setPdfReplace(e.target.checked)}
+                      className="accent-[#22C55E]"
+                    />
+                    Replace existing bank
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {pdfError && (
+              <div className="p-3 rounded-lg bg-red-950/60 border border-red-500/40 text-xs text-red-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
+                {pdfError}
+              </div>
+            )}
+
+            {pdfWarnings.length > 0 && (
+              <div className="p-3 rounded-lg bg-amber-950/50 border border-amber-500/40 text-xs text-amber-200 space-y-1">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-300" />
+                  Parser notices
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  {pdfWarnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {pdfRows.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="text-[#CBD5CE]">
+                    Extracted <span className="font-mono font-bold text-[#86EFAC]">{pdfRows.length}</span> questions
+                    {pdfSource && (
+                      <Badge className="ml-2 bg-[#0F2417] border-[#22C55E]/35 text-[#86EFAC]">
+                        {pdfSource === 'gemini' ? 'Gemini AI' : 'Rule-based parser'}
+                      </Badge>
+                    )}
+                  </div>
+                  {missingAnswerCount > 0 && (
+                    <span className="text-amber-300 font-mono">
+                      {missingAnswerCount} question{missingAnswerCount === 1 ? '' : 's'} need a correct answer selected
+                    </span>
+                  )}
+                </div>
+
+                <div className="max-h-[45vh] overflow-y-auto space-y-3 pr-1">
+                  {pdfRows.map((row, idx) => {
+                    const needsAnswer =
+                      row.correctIndex === null ||
+                      row.correctIndex < 0 ||
+                      row.correctIndex >= row.options.length;
+                    return (
+                      <div
+                        key={idx}
+                        className={`p-3.5 rounded-xl border space-y-2.5 ${
+                          needsAnswer
+                            ? 'bg-amber-950/20 border-amber-500/50'
+                            : 'bg-[#050806] border-[#22C55E]/20'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-1">
+                            <span className="font-mono text-xs text-[#4ADE80]">#{idx + 1}</span>
+                            <input
+                              aria-label={`Question ${idx + 1} category`}
+                              value={row.category}
+                              onChange={(e) => {
+                                const next = [...pdfRows];
+                                next[idx] = { ...row, category: e.target.value };
+                                setPdfRows(next);
+                              }}
+                              placeholder="Category"
+                              className={`${inputCls} w-36 py-1 text-xs`}
+                            />
+                            {needsAnswer && (
+                              <Badge className="bg-amber-950/70 border-amber-500/60 text-amber-300">
+                                Pick correct option
+                              </Badge>
+                            )}
+                            {row.warning && (
+                              <Badge className="bg-amber-950/60 border-amber-500/40 text-amber-200">
+                                {row.warning}
+                              </Badge>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Remove extracted question ${idx + 1}`}
+                            onClick={() => setPdfRows(pdfRows.filter((_, j) => j !== idx))}
+                            className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <textarea
+                          rows={2}
+                          aria-label={`Question ${idx + 1} prompt`}
+                          value={row.prompt}
+                          onChange={(e) => {
+                            const next = [...pdfRows];
+                            next[idx] = { ...row, prompt: e.target.value };
+                            setPdfRows(next);
+                          }}
+                          className={`${inputCls} text-xs`}
+                        />
+
+                        <div className="grid sm:grid-cols-2 gap-2">
+                          {row.options.map((opt, oi) => (
+                            <div key={oi} className="flex items-center gap-2">
+                              <input
+                                type="radio"
+                                name={`pdf-correct-${idx}`}
+                                aria-label={`Q${idx + 1} option ${String.fromCharCode(65 + oi)} correct`}
+                                checked={row.correctIndex === oi}
+                                onChange={() => {
+                                  const next = [...pdfRows];
+                                  next[idx] = { ...row, correctIndex: oi };
+                                  setPdfRows(next);
+                                }}
+                                className="accent-[#22C55E]"
+                              />
+                              <span className="font-mono text-xs text-[#6B7C72] w-4">{String.fromCharCode(65 + oi)}</span>
+                              <input
+                                aria-label={`Q${idx + 1} option ${String.fromCharCode(65 + oi)}`}
+                                value={opt}
+                                onChange={(e) => {
+                                  const options = [...row.options];
+                                  options[oi] = e.target.value;
+                                  const next = [...pdfRows];
+                                  next[idx] = { ...row, options };
+                                  setPdfRows(next);
+                                }}
+                                className={`${inputCls} py-1 text-xs`}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#22C55E]/15">
+              <button type="button" className={btnGhost} onClick={() => setPdfOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={pdfRows.length === 0 || missingAnswerCount > 0 || invalidOptionsCount > 0 || pdfSubmitting}
+                onClick={() => void confirmPdfImport()}
+              >
+                {pdfSubmitting ? 'Importing...' : `Import ${pdfRows.length} question${pdfRows.length === 1 ? '' : 's'}`}
               </button>
             </div>
           </div>

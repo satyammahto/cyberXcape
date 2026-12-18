@@ -4,6 +4,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   BrandingConfigDoc,
   ChallengeDoc,
+  DbStatus,
   EventConfigDoc,
   McqQuestionDoc,
   StageResultDoc,
@@ -33,6 +34,12 @@ export interface PersistedState {
   challenges: ChallengeDoc[];
 }
 
+export interface RuntimeLockOutcome {
+  conflict: boolean;
+  otherInstanceId: string | null;
+  missingTable?: boolean;
+}
+
 export interface StateStore {
   readonly kind: 'file' | 'supabase';
   /** Returns null when nothing has been saved yet. */
@@ -42,6 +49,22 @@ export interface StateStore {
   save(state: PersistedState, opts?: { immediate?: boolean }): void;
   /** Resolves once every pending write has reached the store. */
   flush(): Promise<void>;
+  /** Current write queue / error telemetry. */
+  getStatus(): DbStatus;
+  /** Optional single-instance heartbeat check (SupabaseStore). */
+  checkAndBeatRuntimeLock?(instanceId: string): Promise<RuntimeLockOutcome>;
+}
+
+export function normalizeSupabaseUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    throw new Error('SUPABASE_URL must not be empty.');
+  }
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid SUPABASE_URL protocol: ${parsed.protocol}`);
+  }
+  return parsed.origin;
 }
 
 // ---------------------------------------------------------------- file store
@@ -51,9 +74,19 @@ export class FileStore implements StateStore {
   private timer: NodeJS.Timeout | null = null;
   private latest: PersistedState | null = null;
   private readonly file: string;
+  private lastError: string | null = null;
+  private pendingCount = 0;
 
   constructor(file: string) {
     this.file = file;
+  }
+
+  getStatus(): DbStatus {
+    return {
+      kind: this.kind,
+      pendingWrites: this.pendingCount,
+      lastError: this.lastError,
+    };
   }
 
   loadSync(): Partial<PersistedState> | null {
@@ -74,6 +107,8 @@ export class FileStore implements StateStore {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
     fs.renameSync(tmp, this.file);
+    this.pendingCount = 0;
+    this.lastError = null;
   }
 
   save(state: PersistedState, opts: { immediate?: boolean } = {}): void {
@@ -86,6 +121,7 @@ export class FileStore implements StateStore {
       return;
     }
     this.latest = state;
+    this.pendingCount += 1;
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -95,7 +131,13 @@ export class FileStore implements StateStore {
       void fs.promises
         .writeFile(tmp, payload, 'utf8')
         .then(() => fs.promises.rename(tmp, this.file))
-        .catch(() => {});
+        .then(() => {
+          this.pendingCount = 0;
+          this.lastError = null;
+        })
+        .catch((err) => {
+          this.lastError = err instanceof Error ? err.message : String(err);
+        });
     }, 500);
     this.timer.unref();
   }
@@ -156,6 +198,35 @@ function stateToRows(state: PersistedState): Map<string, Record<string, unknown>
   ]);
 }
 
+export function parseMissingColumnError(
+  message: string,
+  fallbackTable?: string
+): { table: string; column: string } | null {
+  const postgrest = message.match(
+    /Could not find the '([^']+)' column of '([^']+)' in the schema cache/i
+  );
+  if (postgrest) {
+    return { column: postgrest[1], table: postgrest[2] };
+  }
+  const pg = message.match(/column "([^"]+)"(?: of relation "([^"]+)")? does not exist/i);
+  if (pg && (pg[2] || fallbackTable)) {
+    return { column: pg[1], table: pg[2] || fallbackTable! };
+  }
+  return null;
+}
+
+function omitColumns(
+  row: Record<string, unknown>,
+  cols: ReadonlySet<string> | undefined
+): Record<string, unknown> {
+  if (!cols || cols.size === 0) return row;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (!cols.has(k)) out[k] = v;
+  }
+  return out;
+}
+
 export class SupabaseStore implements StateStore {
   readonly kind = 'supabase' as const;
   private readonly db: SupabaseClient;
@@ -165,12 +236,84 @@ export class SupabaseStore implements StateStore {
   private timer: NodeJS.Timeout | null = null;
   private inFlight: Promise<void> | null = null;
   private pending = false;
+  private pendingCount = 0;
   private lastError: Error | null = null;
+  private schemaMismatchWarning: string | null = null;
+  private missingColumns = new Map<string, Set<string>>();
+  private warnedMissingColumns = new Set<string>();
+  private lastSchemaProbeMs = 0;
+  private missingRuntimeTableWarned = false;
 
-  constructor(url: string, serviceKey: string) {
-    this.db = createClient(url, serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+  constructor(url: string, serviceKey: string, clientOverride?: SupabaseClient) {
+    this.db =
+      clientOverride ||
+      createClient(normalizeSupabaseUrl(url), serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+  }
+
+  getStatus(): DbStatus {
+    return {
+      kind: this.kind,
+      pendingWrites:
+        this.pendingCount > 0
+          ? this.pendingCount
+          : this.pending || this.inFlight
+            ? 1
+            : 0,
+      lastError: this.lastError ? this.lastError.message : this.schemaMismatchWarning,
+    };
+  }
+
+  async checkAndBeatRuntimeLock(instanceId: string): Promise<RuntimeLockOutcome> {
+    try {
+      const { data, error } = await this.db
+        .from('arena_runtime')
+        .select('instance_id, heartbeat_at')
+        .eq('id', 1)
+        .maybeSingle();
+
+      if (error) {
+        const msg = error.message || '';
+        const code = (error as { code?: string }).code || '';
+        if (code === '42P01' || code === 'PGRST205' || msg.includes('arena_runtime')) {
+          if (!this.missingRuntimeTableWarned) {
+            this.missingRuntimeTableWarned = true;
+            console.warn(
+              '[store] arena_runtime table missing in Supabase. Re-run supabase/schema.sql to enable multi-instance conflict detection.'
+            );
+          }
+          return { conflict: false, otherInstanceId: null, missingTable: true };
+        }
+        throw new Error(`runtime lock read: ${error.message}`);
+      }
+
+      let conflict = false;
+      let otherInstanceId: string | null = null;
+      if (data && typeof data.instance_id === 'string' && data.instance_id !== instanceId) {
+        const beatMs = Date.parse(String(data.heartbeat_at || ''));
+        if (Number.isFinite(beatMs) && Date.now() - beatMs < 30_000) {
+          conflict = true;
+          otherInstanceId = data.instance_id;
+        }
+      }
+
+      const { error: upsertErr } = await this.db
+        .from('arena_runtime')
+        .upsert(
+          { id: 1, instance_id: instanceId, heartbeat_at: new Date().toISOString() },
+          { onConflict: 'id' }
+        );
+      if (upsertErr) {
+        throw new Error(`runtime lock beat: ${upsertErr.message}`);
+      }
+
+      return { conflict, otherInstanceId };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!this.lastError) this.lastError = new Error(msg);
+      return { conflict: false, otherInstanceId: null };
+    }
   }
 
   async load(): Promise<Partial<PersistedState> | null> {
@@ -230,6 +373,7 @@ export class SupabaseStore implements StateStore {
   save(state: PersistedState, opts: { immediate?: boolean } = {}): void {
     this.latest = state;
     this.pending = true;
+    this.pendingCount += 1;
     this.schedule(opts.immediate ? 0 : 300);
   }
 
@@ -256,16 +400,19 @@ export class SupabaseStore implements StateStore {
       this.timer = null;
       void this.runFlush();
     }, delayMs);
+    this.timer.unref?.();
   }
 
   private runFlush(): Promise<void> {
     if (this.inFlight) return this.inFlight;
     if (!this.pending || !this.latest) return Promise.resolve();
     this.pending = false;
+    const countSnapshot = this.pendingCount;
     let failed = false;
     this.inFlight = this.writeDiff(this.latest)
       .then(() => {
         this.lastError = null;
+        this.pendingCount = Math.max(0, this.pendingCount - countSnapshot);
       })
       .catch((err) => {
         console.error('[store] Supabase write failed, retrying in 2s:', err);
@@ -281,30 +428,94 @@ export class SupabaseStore implements StateStore {
     return this.inFlight;
   }
 
+  private updateSchemaWarning(): void {
+    const missingList: string[] = [];
+    for (const [table, cols] of this.missingColumns.entries()) {
+      for (const col of cols) missingList.push(`${table}.${col}`);
+    }
+    if (missingList.length === 0) {
+      this.schemaMismatchWarning = null;
+      this.warnedMissingColumns.clear();
+    } else {
+      this.schemaMismatchWarning = `Supabase schema migration needed (missing: ${missingList.join(', ')}). Run the ALTER TABLE SQL from supabase/schema.sql in Supabase SQL Editor; other columns are still saving.`;
+    }
+  }
+
   private async writeDiff(state: PersistedState): Promise<void> {
     const rowsByTable = stateToRows(state);
     const pendingSaved = new Map<string, Map<string, string>>();
     const deletes: Array<{ spec: TableSpec; keys: string[] }> = [];
 
+    // Re-probe missing columns every 60s so running the SQL migration clears warnings automatically.
+    let priorMissing: Map<string, Set<string>> | null = null;
+    if (this.missingColumns.size > 0 && Date.now() - this.lastSchemaProbeMs >= 60_000) {
+      this.lastSchemaProbeMs = Date.now();
+      priorMissing = this.missingColumns;
+      this.missingColumns = new Map();
+    }
+
     for (const spec of WRITE_ORDER) {
-      const rows = rowsByTable.get(spec.table) || [];
+      const rawRows = rowsByTable.get(spec.table) || [];
       const prev = this.saved.get(spec.table) || new Map<string, string>();
-      const next = new Map<string, string>();
-      const changed: Record<string, unknown>[] = [];
-      for (const row of rows) {
-        const key = String(row[spec.key]);
-        const json = JSON.stringify(row);
-        next.set(key, json);
-        if (prev.get(key) !== json) changed.push(row);
-      }
-      if (changed.length > 0) {
+
+      const buildFiltered = () => {
+        const strippedCols = this.missingColumns.get(spec.table);
+        const next = new Map<string, string>();
+        const changed: Record<string, unknown>[] = [];
+        for (const rawRow of rawRows) {
+          const row = omitColumns(rawRow, strippedCols);
+          const key = String(row[spec.key]);
+          const json = JSON.stringify(row);
+          next.set(key, json);
+          if (prev.get(key) !== json) changed.push(row);
+        }
+        return { next, changed };
+      };
+
+      let { next, changed } = buildFiltered();
+      let attempts = 0;
+      while (changed.length > 0 && attempts < 16) {
+        attempts += 1;
+        let retriedMissingCol = false;
         for (let i = 0; i < changed.length; i += 500) {
           const { error } = await this.db
             .from(spec.table)
             .upsert(changed.slice(i, i + 500), { onConflict: spec.key });
-          if (error) throw new Error(`upsert ${spec.table}: ${error.message}`);
+          if (error) {
+            const missing = parseMissingColumnError(error.message, spec.table);
+            if (
+              missing &&
+              missing.table === spec.table &&
+              rawRows.some((r) => missing.column in r)
+            ) {
+              let set = this.missingColumns.get(spec.table);
+              if (!set) {
+                set = new Set<string>();
+                this.missingColumns.set(spec.table, set);
+              }
+              const restored = priorMissing?.get(spec.table);
+              if (restored && restored.has(missing.column)) {
+                for (const c of restored) set.add(c);
+              }
+              set.add(missing.column);
+              this.lastSchemaProbeMs = Date.now();
+              const warnKey = `${spec.table}.${missing.column}`;
+              if (!this.warnedMissingColumns.has(warnKey)) {
+                this.warnedMissingColumns.add(warnKey);
+                console.warn(
+                  `[store] Supabase column ${warnKey} missing in database schema — saving remaining columns. Run supabase/schema.sql migrations in Supabase SQL Editor.`
+                );
+              }
+              ({ next, changed } = buildFiltered());
+              retriedMissingCol = true;
+              break;
+            }
+            throw new Error(`upsert ${spec.table}: ${error.message}`);
+          }
         }
+        if (!retriedMissingCol) break;
       }
+
       const removed = [...prev.keys()].filter((k) => !next.has(k));
       if (removed.length > 0) deletes.push({ spec, keys: removed });
       pendingSaved.set(spec.table, next);
@@ -322,6 +533,7 @@ export class SupabaseStore implements StateStore {
     }
 
     this.saved = pendingSaved;
+    this.updateSchemaWarning();
   }
 }
 
@@ -334,9 +546,11 @@ function stripNulls(obj: Record<string, unknown>): Record<string, unknown> {
 }
 
 export function createStoreFromEnv(stateFile: string, env = process.env): StateStore {
-  const url = env.SUPABASE_URL?.trim();
+  const rawUrl = env.SUPABASE_URL?.trim();
   const key = (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY)?.trim();
-  const isPlaceholder = !url || !key || url.includes('YOUR-PROJECT') || key.startsWith('MY_');
-  if (!isPlaceholder) return new SupabaseStore(url!, key!);
+  const isPlaceholder = !rawUrl || !key || rawUrl.includes('YOUR-PROJECT') || key.startsWith('MY_');
+  if (!isPlaceholder) {
+    return new SupabaseStore(normalizeSupabaseUrl(rawUrl!), key!);
+  }
   return new FileStore(stateFile);
 }

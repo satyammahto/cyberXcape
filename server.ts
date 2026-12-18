@@ -1,7 +1,26 @@
-import 'dotenv/config';
+import fs from 'node:fs';
 import path from 'node:path';
+import dotenv from 'dotenv';
 import express from 'express';
 import { createCyberxcapeApp } from './server/app.ts';
+
+// Load .env without letting platform placeholder defaults (e.g. MY_ADMIN_PASSWORD,
+// https://YOUR-PROJECT.supabase.co, or default ADMIN_ID=ADMIN) mask real .env values.
+const envPath = path.resolve(process.cwd(), '.env');
+if (fs.existsSync(envPath)) {
+  const parsed = dotenv.parse(fs.readFileSync(envPath));
+  const isPlaceholder = (key: string, val: string | undefined) =>
+    !val ||
+    val.startsWith('MY_') ||
+    val.includes('YOUR-PROJECT') ||
+    (key === 'ADMIN_ID' && val === 'ADMIN');
+  for (const [key, val] of Object.entries(parsed)) {
+    if (key === 'PORT' || key === 'NODE_ENV') continue;
+    if (isPlaceholder(key, process.env[key]) && !isPlaceholder(key, val)) {
+      process.env[key] = val;
+    }
+  }
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -37,7 +56,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);

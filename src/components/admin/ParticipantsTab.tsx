@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Eye, Play, Search, Trash2, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Eye, KeyRound, Play, Search, Trash2, X, XCircle } from 'lucide-react';
 import type { QualificationStatus, TeamDetail } from '../../types/cyberxcape';
 import {
   type AdminTabProps,
@@ -17,7 +17,8 @@ import {
 type Filter = 'all' | QualificationStatus | 'struck';
 
 export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, confirm }) => {
-  const { teams } = snap;
+  const { teams, eventConfig } = snap;
+  const maxStrikes = eventConfig.maxStrikes ?? 3;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [openCode, setOpenCode] = useState<string | null>(null);
@@ -98,7 +99,7 @@ export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fa
               </thead>
               <tbody className="divide-y divide-[#22C55E]/10">
                 {shown.map((t) => {
-                  const isDq = t.qualificationStatus === 'DISQUALIFIED' || t.strikeCount >= 3;
+                  const isDq = t.qualificationStatus === 'DISQUALIFIED' || t.strikeCount >= maxStrikes;
                   const answered = Object.keys(t.stage1Draft || {}).length;
                   const coded = Object.values(t.stage2Draft || {}).filter((c) => c.trim()).length;
                   return (
@@ -141,7 +142,9 @@ export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fa
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <Badge className={strikeBadgeClasses(t.strikeCount, isDq)}>{t.strikeCount}/3</Badge>
+                        <Badge className={strikeBadgeClasses(t.strikeCount, isDq, maxStrikes)}>
+                          {t.strikeCount}/{maxStrikes}
+                        </Badge>
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -225,19 +228,31 @@ export const ParticipantsTab: React.FC<AdminTabProps> = ({ snap, api, notify, fa
         )}
       </Panel>
 
-      {openCode && <TeamDrawer teamCode={openCode} api={api} fail={fail} onClose={() => setOpenCode(null)} />}
+      {openCode && (
+        <TeamDrawer
+          teamCode={openCode}
+          maxStrikes={maxStrikes}
+          api={api}
+          notify={notify}
+          fail={fail}
+          onClose={() => setOpenCode(null)}
+        />
+      )}
     </div>
   );
 };
 
 const TeamDrawer: React.FC<{
   teamCode: string;
+  maxStrikes: number;
   api: AdminTabProps['api'];
+  notify: AdminTabProps['notify'];
   fail: AdminTabProps['fail'];
   onClose: () => void;
-}> = ({ teamCode, api, fail, onClose }) => {
+}> = ({ teamCode, maxStrikes, api, notify, fail, onClose }) => {
   const [detail, setDetail] = useState<TeamDetail | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resettingPin, setResettingPin] = useState(false);
 
   const load = React.useCallback(
     async (runCode: boolean) => {
@@ -265,6 +280,22 @@ const TeamDrawer: React.FC<{
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const handleResetPin = async () => {
+    setResettingPin(true);
+    try {
+      const res = await api<{ joinPin: string }>(
+        `/api/admin/teams/${encodeURIComponent(teamCode)}/reset-pin`,
+        { method: 'POST', body: {} }
+      );
+      notify(`New Squad PIN for ${detail?.team.teamName ?? teamCode}: ${res.joinPin}`);
+      await load(false);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setResettingPin(false);
+    }
+  };
 
   const team = detail?.team;
   const result = detail?.result;
@@ -299,9 +330,26 @@ const TeamDrawer: React.FC<{
           <div className="text-sm text-[#9FB0A6]">{loading ? 'Loading...' : 'No data.'}</div>
         ) : (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <Info label="Status" value={team?.qualificationStatus} />
-              <Info label="Strikes" value={`${team?.strikeCount}/3`} />
+              <Info label="Strikes" value={`${team?.strikeCount ?? 0}/${maxStrikes}`} />
+              <Info
+                label="Squad PIN"
+                value={
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[#86EFAC] tracking-widest">{team?.joinPin || '—'}</span>
+                    <button
+                      type="button"
+                      disabled={resettingPin}
+                      onClick={() => void handleResetPin()}
+                      className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-[#22C55E]/30 text-[#9FB0A6] hover:text-[#F1F5F2] cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3 inline mr-0.5" />
+                      {resettingPin ? '...' : 'Reset'}
+                    </button>
+                  </div>
+                }
+              />
               <Info label="Stage 1" value={result ? `${result.stage1Score} pts · ${formatDuration(result.stage1ElapsedMs)}` : '-'} />
               <Info
                 label="Stage 2"

@@ -305,6 +305,7 @@ export const DEFAULT_STAGE1_QUESTIONS: McqQuestionDoc[] = SEED_STAGE1.map((q, id
   position: idx + 1,
   negativePoints: 0,
   explanation: '',
+  lockOptions: false,
   isActive: true,
 }));
 
@@ -387,6 +388,71 @@ export function shuffleForTeam<T>(items: T[], seed: string): T[] {
   return out;
 }
 
+export interface OptionPermutation {
+  displayedToOriginal: number[];
+  originalToDisplayed: number[];
+}
+
+export function getOptionPermutation(
+  teamCode: string,
+  question: Pick<McqQuestionDoc, 'id' | 'options' | 'lockOptions'>,
+  shuffleOptions: boolean
+): OptionPermutation {
+  const len = question.options.length;
+  const identity = Array.from({ length: len }, (_, i) => i);
+  if (!shuffleOptions || question.lockOptions || len <= 1) {
+    return { displayedToOriginal: identity, originalToDisplayed: identity };
+  }
+  const displayedToOriginal = shuffleForTeam(identity, `${teamCode}:${question.id}`);
+  const originalToDisplayed = Array.from({ length: len }, () => 0);
+  for (let d = 0; d < len; d += 1) {
+    originalToDisplayed[displayedToOriginal[d]] = d;
+  }
+  return { displayedToOriginal, originalToDisplayed };
+}
+
+export function mapStage1AnswersToOriginal(
+  answers: Record<string, number>,
+  bank: McqQuestionDoc[],
+  teamCode: string,
+  shuffleOptions: boolean
+): Record<string, number> {
+  if (!shuffleOptions) return { ...answers };
+  const byId = new Map(bank.map((q) => [q.id, q]));
+  const mapped: Record<string, number> = {};
+  for (const [qId, displayedIdx] of Object.entries(answers)) {
+    const q = byId.get(qId);
+    if (!q || displayedIdx < 0 || displayedIdx >= q.options.length) {
+      mapped[qId] = displayedIdx;
+      continue;
+    }
+    const { displayedToOriginal } = getOptionPermutation(teamCode, q, shuffleOptions);
+    mapped[qId] = displayedToOriginal[displayedIdx] ?? displayedIdx;
+  }
+  return mapped;
+}
+
+export function mapStage1AnswersToDisplayed(
+  answers: Record<string, number>,
+  bank: McqQuestionDoc[],
+  teamCode: string,
+  shuffleOptions: boolean
+): Record<string, number> {
+  if (!shuffleOptions) return { ...answers };
+  const byId = new Map(bank.map((q) => [q.id, q]));
+  const mapped: Record<string, number> = {};
+  for (const [qId, originalIdx] of Object.entries(answers)) {
+    const q = byId.get(qId);
+    if (!q || originalIdx < 0 || originalIdx >= q.options.length) {
+      mapped[qId] = originalIdx;
+      continue;
+    }
+    const { originalToDisplayed } = getOptionPermutation(teamCode, q, shuffleOptions);
+    mapped[qId] = originalToDisplayed[originalIdx] ?? originalIdx;
+  }
+  return mapped;
+}
+
 export function getSanitizedStage1Questions(
   bank: McqQuestionDoc[] = DEFAULT_STAGE1_QUESTIONS
 ): SanitizedMcqQuestion[] {
@@ -399,10 +465,54 @@ export function getSanitizedStage1Questions(
   }));
 }
 
+export function getSanitizedStage1QuestionsForTeam(
+  bank: McqQuestionDoc[],
+  teamCode: string,
+  opts: { shuffleQuestions: boolean; shuffleOptions: boolean }
+): SanitizedMcqQuestion[] {
+  let ordered = activeQuestions(bank);
+  if (opts.shuffleQuestions) {
+    ordered = shuffleForTeam(ordered, teamCode);
+  }
+  return ordered.map((q) => {
+    const { displayedToOriginal } = getOptionPermutation(teamCode, q, opts.shuffleOptions);
+    return {
+      id: q.id,
+      category: q.category,
+      prompt: q.prompt,
+      options: displayedToOriginal.map((origIdx) => q.options[origIdx]),
+      points: q.points,
+    };
+  });
+}
+
 export function getSanitizedStage2Challenges(
   bank: ChallengeDoc[] = DEFAULT_STAGE2_CHALLENGES
 ): SanitizedDebugChallenge[] {
   return activeChallenges(bank).map(
+    ({ id, title, category, description, functionName, starterCode, points, sampleCaseDescription }) => ({
+      id,
+      title,
+      category,
+      description,
+      functionName,
+      starterCode,
+      points,
+      sampleCaseDescription,
+    })
+  );
+}
+
+export function getSanitizedStage2ChallengesForTeam(
+  bank: ChallengeDoc[],
+  teamCode: string,
+  shuffleChallenges: boolean
+): SanitizedDebugChallenge[] {
+  let ordered = activeChallenges(bank);
+  if (shuffleChallenges) {
+    ordered = shuffleForTeam(ordered, teamCode);
+  }
+  return ordered.map(
     ({ id, title, category, description, functionName, starterCode, points, sampleCaseDescription }) => ({
       id,
       title,

@@ -10,6 +10,9 @@ import {
   AlertTriangle,
   ShieldAlert,
   Maximize2,
+  Check,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   DiagnosticCaseResult,
@@ -30,6 +33,8 @@ interface Stage2TerminalProps {
   onStageSubmitted: (updatedTeam: TeamDoc) => void;
 }
 
+type SaveStatus = 'saved' | 'saving' | 'retrying';
+
 function formatTimer(seconds: number): string {
   const clamped = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(clamped / 60);
@@ -47,52 +52,80 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
 }) => {
   const [challenges, setChallenges] = useState<SanitizedDebugChallenge[]>([]);
   const [codeMap, setCodeMap] = useState<Record<string, string>>(() => team.stage2Draft || {});
+  const [teammateVersions, setTeammateVersions] = useState<Record<string, string>>({});
   const [activeIdx, setActiveIdx] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [gradingPending, setGradingPending] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [error, setError] = useState<string | null>(null);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const [diagnosticMap, setDiagnosticMap] = useState<
     Record<string, { passedCount: number; totalCases: number; results: DiagnosticCaseResult[] }>
   >({});
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
-  const [stageStartMs, setStageStartMs] = useState<number>(
-    () => team.stage2StartedAtMs || eventConfig.stage2StartedAtMs || Date.now()
-  );
-  const [durationSec, setDurationSec] = useState<number>(eventConfig.stage2DurationSec || 2700);
+  const [fallbackStartMs, setFallbackStartMs] = useState<number>(() => Date.now());
+
+  const durationSec = eventConfig.stage2DurationSec || 2700;
+  const stageStartMs = team.stage2StartedAtMs ?? eventConfig.stage2StartedAtMs ?? fallbackStartMs;
   const [remainingSec, setRemainingSec] = useState<number>(durationSec);
 
+  const maxStrikes = eventConfig.maxStrikes ?? 3;
   const codeMapRef = useRef(codeMap);
   codeMapRef.current = codeMap;
   const dirtyCodeRef = useRef<Record<string, string>>({});
+  const lastLocalEditAtRef = useRef<Record<string, number>>({});
   const draftTimeoutRef = useRef<number | null>(null);
+  const retryTimeoutRef = useRef<number | null>(null);
+  const retryAttemptRef = useRef<number>(0);
   const autoSubmittedRef = useRef(false);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const proctoringEnabled =
     !submitting &&
+    !gradingPending &&
     !team.stage2SubmittedAtMs &&
-    team.strikeCount < 3 &&
+    team.strikeCount < maxStrikes &&
     team.qualificationStatus === 'QUALIFIED';
 
-  const { activeWarning, isFullscreen, requestFullscreen, dismissWarningAndResume } = useAntiCheat({
+  const {
+    activeWarning,
+    isFullscreen,
+    needsFullscreenReturn,
+    requestFullscreen,
+    dismissWarningAndResume,
+  } = useAntiCheat({
     enabled: proctoringEnabled,
     stage: 2,
     participantToken,
     initialStrikeCount: team.strikeCount,
+    maxStrikes,
     onTeamUpdated,
   });
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
+      const hasDirty = Object.keys(dirtyCodeRef.current).length > 0;
+      if (hasDirty || (!team.stage2SubmittedAtMs && !submitting)) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, []);
+  }, [submitting, team.stage2SubmittedAtMs]);
+
+  // Complete waiting 202 grading once SSE delivers stage2SubmittedAtMs
+  useEffect(() => {
+    if (gradingPending && team.stage2SubmittedAtMs) {
+      setGradingPending(false);
+      setSubmitting(false);
+      soundEngine.playConfirmChime();
+      onStageSubmitted(team);
+    }
+  }, [gradingPending, onStageSubmitted, team]);
 
   useEffect(() => {
     let active = true;
@@ -115,8 +148,7 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
           return next;
         });
 
-        if (typeof data.stageStartedAtMs === 'number') setStageStartMs(data.stageStartedAtMs);
-        if (typeof data.durationSec === 'number') setDurationSec(data.durationSec);
+        if (typeof data.stageStartedAtMs === 'number') setFallbackStartMs(data.stageStartedAtMs);
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : 'Unable to load Stage 2.');
@@ -131,22 +163,110 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
     };
   }, [participantToken]);
 
+  const safeIdx = Math.min(activeIdx, Math.max(0, challenges.length - 1));
+  const activeChallenge = challenges[safeIdx];
+  const activeChallengeIdRef = useRef<string | undefined>(activeChallenge?.id);
+  activeChallengeIdRef.current = activeChallenge?.id;
+
+  // Duo overwrite protection on SSE draft sync
   useEffect(() => {
-    if (team.stage2Draft) {
-      setCodeMap((prev) => ({
-        ...prev,
-        ...team.stage2Draft,
-        ...dirtyCodeRef.current,
-      }));
+    if (!team.stage2Draft) return;
+    const now = Date.now();
+    const isFocusedEditor = Boolean(editorRef.current && document.activeElement === editorRef.current);
+
+    for (const [chId, remoteCode] of Object.entries(team.stage2Draft)) {
+      if (typeof remoteCode !== 'string') continue;
+      if (remoteCode === codeMapRef.current[chId]) {
+        setTeammateVersions((prev) => {
+          if (!(chId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[chId];
+          return copy;
+        });
+        continue;
+      }
+
+      const editedRecently = now - (lastLocalEditAtRef.current[chId] || 0) < 5000;
+      const isFocusedOnThis = isFocusedEditor && activeChallengeIdRef.current === chId;
+      const hasUnsaved = chId in dirtyCodeRef.current;
+
+      if (isFocusedOnThis || editedRecently || hasUnsaved) {
+        setTeammateVersions((prev) =>
+          prev[chId] === remoteCode ? prev : { ...prev, [chId]: remoteCode }
+        );
+      } else {
+        setCodeMap((prev) => ({ ...prev, [chId]: remoteCode }));
+        setTeammateVersions((prev) => {
+          if (!(chId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[chId];
+          return copy;
+        });
+      }
     }
   }, [team.stage2Draft]);
 
+  const flushDirtyCode = useCallback(
+    async (keepalive = false) => {
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
+      }
+      const pending = dirtyCodeRef.current;
+      const keys = Object.keys(pending);
+      if (keys.length === 0) {
+        setSaveStatus('saved');
+        return;
+      }
+      const snapshot = { ...pending };
+      setSaveStatus('saving');
+      try {
+        const res = await fetch('/api/stages/2/draft', {
+          method: 'POST',
+          keepalive,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(participantToken ? { Authorization: `Bearer ${participantToken}` } : {}),
+          },
+          body: JSON.stringify({ codeMap: snapshot }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        for (const [k, v] of Object.entries(snapshot)) {
+          if (dirtyCodeRef.current[k] === v) {
+            delete dirtyCodeRef.current[k];
+          }
+        }
+        retryAttemptRef.current = 0;
+        if (Object.keys(dirtyCodeRef.current).length === 0) {
+          setSaveStatus('saved');
+        } else if (!keepalive) {
+          void flushDirtyCode(false);
+        }
+      } catch {
+        setSaveStatus('retrying');
+        if (!keepalive) {
+          retryAttemptRef.current = Math.min(4, retryAttemptRef.current + 1);
+          const delay = Math.min(8000, 1000 * 2 ** (retryAttemptRef.current - 1));
+          retryTimeoutRef.current = window.setTimeout(() => {
+            retryTimeoutRef.current = null;
+            void flushDirtyCode(false);
+          }, delay);
+        }
+      }
+    },
+    [participantToken]
+  );
+
   const handleSubmitStage2 = useCallback(
     async (isAuto = false) => {
-      if (submitting) return;
+      if (submitting || gradingPending) return;
       if (draftTimeoutRef.current !== null) {
         window.clearTimeout(draftTimeoutRef.current);
         draftTimeoutRef.current = null;
+      }
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
       }
 
       setSubmitting(true);
@@ -161,7 +281,13 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
           body: JSON.stringify({ codeMap: codeMapRef.current }),
         });
         const data = await res.json();
+        if (res.status === 202 || data.grading) {
+          setGradingPending(true);
+          return;
+        }
         if (!res.ok) throw new Error(data.error || 'Failed to seal Stage 2.');
+        dirtyCodeRef.current = {};
+        setSaveStatus('saved');
         soundEngine.playConfirmChime();
         if (data.team) {
           onStageSubmitted(data.team);
@@ -172,7 +298,7 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
         setSubmitting(false);
       }
     },
-    [onStageSubmitted, participantToken, submitting]
+    [gradingPending, onStageSubmitted, participantToken, submitting]
   );
 
   const submitRef = useRef(handleSubmitStage2);
@@ -194,46 +320,45 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
     return () => window.clearInterval(interval);
   }, [durationSec, loading, serverOffsetMs, stageStartMs]);
 
-  const flushDirtyCode = useCallback(
-    (keepalive = false) => {
-      const pending = dirtyCodeRef.current;
-      const keys = Object.keys(pending);
-      if (keys.length === 0) return;
-      const snapshot = { ...pending };
-      dirtyCodeRef.current = {};
-      void fetch('/api/stages/2/draft', {
-        method: 'POST',
-        keepalive,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(participantToken ? { Authorization: `Bearer ${participantToken}` } : {}),
-        },
-        body: JSON.stringify({ codeMap: snapshot }),
-      }).catch(() => {});
-    },
-    [participantToken]
-  );
-
   useEffect(() => {
     return () => {
       if (draftTimeoutRef.current !== null) {
         window.clearTimeout(draftTimeoutRef.current);
         draftTimeoutRef.current = null;
       }
-      flushDirtyCode(true);
+      if (retryTimeoutRef.current !== null) {
+        window.clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
+      }
+      void flushDirtyCode(true);
     };
   }, [flushDirtyCode]);
 
   const updateCode = (challengeId: string, nextCode: string) => {
     setCodeMap((prev) => ({ ...prev, [challengeId]: nextCode }));
     dirtyCodeRef.current[challengeId] = nextCode;
+    lastLocalEditAtRef.current[challengeId] = Date.now();
+    setSaveStatus('saving');
     if (draftTimeoutRef.current !== null) {
       window.clearTimeout(draftTimeoutRef.current);
     }
     draftTimeoutRef.current = window.setTimeout(() => {
       draftTimeoutRef.current = null;
-      flushDirtyCode(false);
+      void flushDirtyCode(false);
     }, 350);
+  };
+
+  const applyTeammateVersion = (challengeId: string) => {
+    const version = teammateVersions[challengeId];
+    if (typeof version !== 'string') return;
+    setCodeMap((prev) => ({ ...prev, [challengeId]: version }));
+    delete dirtyCodeRef.current[challengeId];
+    setTeammateVersions((prev) => {
+      const copy = { ...prev };
+      delete copy[challengeId];
+      return copy;
+    });
+    setSaveStatus(Object.keys(dirtyCodeRef.current).length === 0 ? 'saved' : 'saving');
   };
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -290,18 +415,19 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
     setMuted(next);
   };
 
-  const safeIdx = Math.min(activeIdx, Math.max(0, challenges.length - 1));
-  const activeChallenge = challenges[safeIdx];
   const activeCode = activeChallenge
     ? codeMap[activeChallenge.id] ?? activeChallenge.starterCode
     : '';
   const lineCount = useMemo(() => Math.max(12, activeCode.split('\n').length), [activeCode]);
   const activeDiag = activeChallenge ? diagnosticMap[activeChallenge.id] : undefined;
+  const activeTeammateBanner = activeChallenge ? teammateVersions[activeChallenge.id] : undefined;
 
   return (
     <div className="min-h-screen bg-[#050806] text-[#F1F5F2] flex flex-col">
       <AntiCheatOverlay
         warning={activeWarning}
+        needsFullscreenReturn={needsFullscreenReturn}
+        onReturnFullscreen={() => void requestFullscreen()}
         onAcknowledge={() => void dismissWarningAndResume()}
       />
 
@@ -318,15 +444,41 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
 
           <div className="flex items-center gap-2.5">
             <div
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-mono text-xs ${
+                saveStatus === 'retrying'
+                  ? 'bg-red-950/60 border-red-500/45 text-red-300'
+                  : saveStatus === 'saving'
+                    ? 'bg-amber-950/50 border-amber-500/40 text-amber-300'
+                    : 'bg-[#050806] border-[#22C55E]/25 text-[#86EFAC]'
+              }`}
+            >
+              {saveStatus === 'saving' ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin" /> Saving...
+                </>
+              ) : saveStatus === 'retrying' ? (
+                <>
+                  <AlertTriangle className="w-3 h-3" /> Not saved, retrying
+                </>
+              ) : (
+                <>
+                  <Check className="w-3 h-3" /> Saved
+                </>
+              )}
+            </div>
+
+            <div
               className={`px-2.5 py-1.5 rounded-lg border font-mono text-xs font-semibold flex items-center gap-1.5 ${
                 team.strikeCount > 0
                   ? 'bg-amber-950/60 border-amber-500/50 text-amber-300'
                   : 'bg-[#050806] border-[#22C55E]/25 text-[#9FB0A6]'
               }`}
-              title="Proctoring strike count (3 strikes = disqualification)"
+              title={`Proctoring strike count (${maxStrikes} strikes = disqualification)`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Strikes: {team.strikeCount}/3</span>
+              <span>
+                Strikes: {team.strikeCount}/{maxStrikes}
+              </span>
             </div>
 
             {!isFullscreen && (
@@ -375,6 +527,7 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
             {challenges.map((ch, idx) => {
               const diag = diagnosticMap[ch.id];
               const isCurrent = idx === safeIdx;
+              const hasRemoteEdit = ch.id in teammateVersions;
               return (
                 <button
                   key={ch.id}
@@ -396,6 +549,11 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
                     <span className="text-[#9FB0A6]">{ch.points} pts</span>
                   </div>
                   <div className="text-sm font-semibold text-[#F1F5F2]">{ch.title}</div>
+                  {hasRemoteEdit && (
+                    <div className="text-[11px] font-mono mt-1 text-amber-300">
+                      Teammate update available
+                    </div>
+                  )}
                   {diag && (
                     <div className="text-[11px] font-mono mt-1 text-[#86EFAC]">
                       Sample Check: {diag.passedCount}/{diag.totalCases} Passed
@@ -408,12 +566,22 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
 
           <button
             type="button"
-            disabled={submitting || loading}
+            disabled={submitting || gradingPending || loading}
             onClick={() => void handleSubmitStage2(false)}
             className="w-full py-2.5 px-4 bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-60 text-[#050806] font-bold text-sm rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Send className="w-4 h-4" />
-            <span>{submitting ? 'Sealing Stage 2...' : 'Submit Stage 2'}</span>
+            {gradingPending || submitting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
+            <span>
+              {gradingPending
+                ? 'Grading...'
+                : submitting
+                  ? 'Sealing Stage 2...'
+                  : 'Submit Stage 2'}
+            </span>
           </button>
         </aside>
 
@@ -450,6 +618,20 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
                 </div>
               </div>
 
+              {activeTeammateBanner !== undefined && (
+                <button
+                  type="button"
+                  onClick={() => applyTeammateVersion(activeChallenge.id)}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-amber-950/60 border border-amber-500/50 text-xs font-mono text-amber-200 hover:bg-amber-900/50 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Teammate edited this program, click to load their version
+                  </span>
+                  <span className="font-bold underline">Load</span>
+                </button>
+              )}
+
               {/* Editor with Scroll-Synced Line Number Gutter */}
               <div className="rounded-xl overflow-hidden border border-[#22C55E]/30 bg-[#040705]">
                 <div className="px-4 py-2 bg-[#0B140F] border-b border-[#22C55E]/20 flex items-center justify-between text-xs font-mono">
@@ -460,8 +642,17 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
                     onClick={() => void runDiagnostic()}
                     className="px-3 py-1 rounded bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-60 text-[#050806] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    <span>{testing ? 'Running...' : 'Run Diagnostic'}</span>
+                    {testing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Queued...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Run Diagnostic</span>
+                      </>
+                    )}
                   </button>
                 </div>
 
@@ -477,6 +668,7 @@ export const Stage2Terminal: React.FC<Stage2TerminalProps> = ({
                   </div>
                   <textarea
                     ref={editorRef}
+                    data-allow-internal-copy="true"
                     aria-label={`Code editor for ${activeChallenge.title}`}
                     value={activeCode}
                     onChange={(e) => updateCode(activeChallenge.id, e.target.value)}

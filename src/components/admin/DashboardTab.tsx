@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Flag, Play, RotateCcw, Timer, Trash2, Database, HardDrive } from 'lucide-react';
+import { Flag, Play, RotateCcw, Timer, Trash2, Database, HardDrive, Plus, Radio } from 'lucide-react';
 import {
   type AdminTabProps,
   Badge,
@@ -23,6 +23,8 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
   const activeC = challenges.filter((c) => c.isActive);
   const s1Max = activeQ.reduce((a, q) => a + q.points, 0);
   const s2Max = activeC.reduce((a, c) => a + c.points, 0);
+  const maxStrikes = cfg.maxStrikes ?? 3;
+  const online = snap.onlineByStage ?? { waiting: 0, stage1: 0, stage2: 0, total: 0 };
 
   const s1Remaining = useStageCountdown(
     cfg.stage1StartedAtMs,
@@ -55,7 +57,17 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
     }
   };
 
-  const steps = [
+  const steps: Array<{
+    key: string;
+    step: string;
+    title: string;
+    desc: string;
+    icon: React.ComponentType<{ className?: string }>;
+    active: boolean;
+    disabled?: boolean;
+    disabledReason?: string;
+    onClick: () => void;
+  }> = [
     {
       key: 'stage1',
       step: '01',
@@ -63,6 +75,8 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       desc: `${activeQ.length} questions · ${Math.round(cfg.stage1DurationSec / 60)} min`,
       icon: Play,
       active: cfg.phase === 'stage1',
+      disabled: cfg.phase === 'stage1',
+      disabledReason: cfg.phase === 'stage1' ? 'Already running (use Restart Stage 1 below)' : undefined,
       onClick: () => {
         if (activeQ.length === 0) {
           fail(new Error('Add at least one active quiz question first.'));
@@ -82,7 +96,7 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
         const cutoff = Number(cutoffInput) || 0;
         confirm({
           title: 'End Stage 1?',
-          description: `Open quiz sessions are sealed and graded. Squads with at least ${cutoff} points (and fewer than 3 strikes) are QUALIFIED for Stage 2; the rest are disqualified.`,
+          description: `Open quiz sessions are sealed and graded. Squads with at least ${cutoff} points (and fewer than ${maxStrikes} strikes) are QUALIFIED for Stage 2; the rest are disqualified.`,
           confirmLabel: 'End Stage 1',
           danger: true,
           onConfirm: () => run('/api/admin/stage1/finalize', { minScore: cutoff }, 'Stage 1 finalized and verdicts published.'),
@@ -96,6 +110,13 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       desc: `${activeC.length} programs · ${Math.round(cfg.stage2DurationSec / 60)} min · qualified only`,
       icon: Play,
       active: cfg.phase === 'stage2',
+      disabled: cfg.phase !== 'stage1_ended',
+      disabledReason:
+        cfg.phase !== 'stage1_ended'
+          ? cfg.phase === 'stage2'
+            ? 'Stage 2 is already live'
+            : 'Finalize Stage 1 first'
+          : undefined,
       onClick: () => {
         if (activeC.length === 0) {
           fail(new Error('Add at least one active program first.'));
@@ -111,6 +132,8 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       desc: 'Seal and grade all code, finish event',
       icon: Flag,
       active: cfg.phase === 'completed',
+      disabled: cfg.phase !== 'stage2',
+      disabledReason: cfg.phase !== 'stage2' ? 'Start Stage 2 first' : undefined,
       onClick: () =>
         confirm({
           title: 'End Stage 2 and finish the event?',
@@ -138,17 +161,25 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
             </>
           }
           actions={
-            <Badge className="bg-[#050806] border-[#22C55E]/25 text-[#9FB0A6]">
-              {snap.storage === 'supabase' ? (
-                <span className="inline-flex items-center gap-1">
-                  <Database className="w-3 h-3" /> Supabase
+            <div className="flex items-center gap-2">
+              <Badge className="bg-[#0F2417] border-[#22C55E]/35 text-[#86EFAC]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Radio className="w-3 h-3 text-[#4ADE80]" />
+                  Online: {online.total} (W:{online.waiting} · S1:{online.stage1} · S2:{online.stage2})
                 </span>
-              ) : (
-                <span className="inline-flex items-center gap-1">
-                  <HardDrive className="w-3 h-3" /> Local file
-                </span>
-              )}
-            </Badge>
+              </Badge>
+              <Badge className="bg-[#050806] border-[#22C55E]/25 text-[#9FB0A6]">
+                {snap.storage === 'supabase' ? (
+                  <span className="inline-flex items-center gap-1">
+                    <Database className="w-3 h-3" /> Supabase
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <HardDrive className="w-3 h-3" /> Local file
+                  </span>
+                )}
+              </Badge>
+            </div>
           }
         >
           <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
@@ -156,12 +187,29 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
               <Timer className="w-6 h-6 text-[#22C55E]" />
               <div>
                 <div className="text-[11px] font-mono uppercase text-[#9FB0A6]">Stage timer</div>
-                <div
-                  className={`font-mono text-3xl font-bold ${
-                    remaining !== null && remaining < 60_000 ? 'text-red-300' : 'text-[#F1F5F2]'
-                  }`}
-                >
-                  {remaining === null ? '--:--' : formatClock(remaining)}
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`font-mono text-3xl font-bold ${
+                      remaining !== null && remaining < 60_000 ? 'text-red-300' : 'text-[#F1F5F2]'
+                    }`}
+                  >
+                    {remaining === null ? '--:--' : formatClock(remaining)}
+                  </div>
+                  {(cfg.phase === 'stage1' || cfg.phase === 'stage2') && (
+                    <button
+                      type="button"
+                      className={btnGhost}
+                      onClick={() =>
+                        void run(
+                          '/api/admin/timer/extend',
+                          { stage: cfg.phase === 'stage1' ? 1 : 2, addMinutes: 5 },
+                          `Added 5 minutes to Stage ${cfg.phase === 'stage1' ? 1 : 2}.`
+                        )
+                      }
+                    >
+                      <Plus className="w-3.5 h-3.5" /> +5 min
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -186,11 +234,17 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                 <button
                   key={s.key}
                   type="button"
+                  disabled={s.disabled}
+                  title={s.disabledReason}
                   onClick={s.onClick}
-                  className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-4 rounded-xl border text-left transition-all ${
+                    s.disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     s.active
                       ? 'bg-[#12261A] border-[#22C55E]'
-                      : 'bg-[#050806] border-[#22C55E]/25 hover:border-[#22C55E]/60'
+                      : s.disabled
+                        ? 'bg-[#050806] border-[#22C55E]/15'
+                        : 'bg-[#050806] border-[#22C55E]/25 hover:border-[#22C55E]/60'
                   }`}
                 >
                   <div className="flex items-center justify-between text-xs font-mono text-[#4ADE80] mb-1">
@@ -199,19 +253,45 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                   </div>
                   <div className="text-sm font-bold text-[#F1F5F2]">{s.title}</div>
                   <div className="text-xs text-[#9FB0A6] mt-1">{s.desc}</div>
+                  {s.disabled && s.disabledReason && (
+                    <div className="text-[11px] font-mono text-amber-300/90 mt-1.5">{s.disabledReason}</div>
+                  )}
                 </button>
               );
             })}
           </div>
 
           <div className="mt-5 pt-4 border-t border-[#22C55E]/15 flex flex-wrap gap-2">
+            {cfg.phase === 'stage1' && (
+              <button
+                type="button"
+                className={btnGhost}
+                onClick={() =>
+                  confirm({
+                    title: 'Restart Stage 1 timers?',
+                    description:
+                      'Resets the Stage 1 start timestamp to now for all eligible squads who have not submitted yet.',
+                    confirmLabel: 'Restart Stage 1',
+                    danger: true,
+                    onConfirm: () =>
+                      run(
+                        '/api/admin/stage1/start',
+                        { restart: true },
+                        'Stage 1 restarted with fresh timers.'
+                      ),
+                  })
+                }
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Restart Stage 1
+              </button>
+            )}
             <button
               type="button"
               className={btnGhost}
               onClick={() =>
                 confirm({
                   title: 'Back to the waiting room?',
-                  description: 'Open stage screens lock and everyone returns to the waiting room. Scores are kept.',
+                  description: 'Open stage screens lock and everyone returns to the waiting room. Unsubmitted stage timers reset.',
                   confirmLabel: 'Set waiting room',
                   danger: true,
                   onConfirm: () => run('/api/admin/phase', { phase: 'waiting' }, 'Phase set to waiting room.'),

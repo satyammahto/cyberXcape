@@ -2,12 +2,10 @@ import React from 'react';
 import { CollegeCrest, SpcaCrest } from './InstitutionalCrests';
 import { DirectAccessPanel } from './DirectAccessPanel';
 import type { EventPhase } from '../types/cyberxcape';
+import type { EnterArenaPayload } from '../App';
 
 interface LandingViewProps {
-  onEnterArena: (payload: {
-    accessCode: string;
-    teamName: string;
-  }) => Promise<void>;
+  onEnterArena: (payload: EnterArenaPayload) => Promise<void>;
   onOpenAdmin: () => void;
   phase: EventPhase;
   collegeLogoUrl?: string | null;

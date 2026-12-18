@@ -18,8 +18,16 @@ import {
   verifyHmacToken,
   verifyStageScore,
 } from './engine.ts';
-import { STAGE1_QUESTIONS, STAGE2_CHALLENGES } from './challenges.ts';
-import type { StageResultDoc, TeamDoc } from '../src/types/cyberxcape.ts';
+import {
+  STAGE1_QUESTIONS,
+  STAGE2_CHALLENGES,
+  getOptionPermutation,
+  getSanitizedStage1QuestionsForTeam,
+  mapStage1AnswersToDisplayed,
+  mapStage1AnswersToOriginal,
+} from './challenges.ts';
+import { SupabaseStore, normalizeSupabaseUrl, parseMissingColumnError } from './store.ts';
+import type { EventConfigDoc, McqQuestionDoc, StageResultDoc, TeamDoc } from '../src/types/cyberxcape.ts';
 
 const TEST_SECRET = 'unit-test-hmac-secret-key';
 
@@ -308,3 +316,160 @@ test('Default programs ship with reference solutions that pass every hidden test
     assert.equal(run.passedCount, c.cases.length, `${c.id} reference solution failed: ${JSON.stringify(run.results)}`);
   }
 });
+
+test('normalizeSupabaseUrl strips trailing slashes and paths to origin', () => {
+  assert.equal(normalizeSupabaseUrl('https://abc.supabase.co/'), 'https://abc.supabase.co');
+  assert.equal(normalizeSupabaseUrl('  https://abc.supabase.co/rest/v1  '), 'https://abc.supabase.co');
+  assert.throws(() => normalizeSupabaseUrl('ftp://abc.supabase.co'), /Invalid SUPABASE_URL protocol/i);
+  assert.throws(() => normalizeSupabaseUrl('not-a-url'));
+});
+
+test('Option shuffling permutation is deterministic, respects lockOptions, and maps indices cleanly', () => {
+  const q: McqQuestionDoc = {
+    id: 'q_perm',
+    position: 1,
+    category: 'Security',
+    prompt: 'Pick B',
+    options: ['Alpha', 'Bravo', 'Charlie', 'Delta'],
+    correctIndex: 1,
+    points: 50,
+    negativePoints: 0,
+    explanation: '',
+    lockOptions: false,
+    isActive: true,
+  };
+  const p1a = getOptionPermutation('SQUAD01', q, true);
+  const p1b = getOptionPermutation('SQUAD01', q, true);
+  assert.deepEqual(p1a, p1b);
+  assert.equal(p1a.displayedToOriginal.length, 4);
+  assert.deepEqual([...p1a.displayedToOriginal].sort(), [0, 1, 2, 3]);
+
+  const lockedPerm = getOptionPermutation('SQUAD01', { ...q, lockOptions: true }, true);
+  assert.deepEqual(lockedPerm.displayedToOriginal, [0, 1, 2, 3]);
+
+  const sanitized = getSanitizedStage1QuestionsForTeam([q], 'SQUAD01', {
+    shuffleQuestions: false,
+    shuffleOptions: true,
+  });
+  assert.equal(sanitized.length, 1);
+  assert.equal('correctIndex' in sanitized[0], false);
+  const displayedBravoIdx = sanitized[0].options.indexOf('Bravo');
+  assert.notEqual(displayedBravoIdx, -1);
+
+  const orig = mapStage1AnswersToOriginal({ q_perm: displayedBravoIdx }, [q], 'SQUAD01', true);
+  assert.equal(orig.q_perm, 1);
+  const roundTrip = mapStage1AnswersToDisplayed(orig, [q], 'SQUAD01', true);
+  assert.equal(roundTrip.q_perm, displayedBravoIdx);
+});
+
+test('applyAntiCheatStrike and qualification respect configurable maxStrikes', () => {
+  let team = makeTeam();
+  for (let i = 1; i <= 4; i += 1) {
+    const res = applyAntiCheatStrike(team, 1, `Strike ${i}`, i * 1000, 5);
+    assert.equal(res.disqualified, false);
+    assert.equal(res.strikeCount, i);
+    team = { ...team, ...res };
+  }
+  const verdictAt4 = evaluateTeamStage1Qualification(team, 200, 100, 5);
+  assert.equal(verdictAt4.status, 'QUALIFIED');
+
+  const fifth = applyAntiCheatStrike(team, 1, 'Strike 5', 5000, 5);
+  assert.equal(fifth.disqualified, true);
+  assert.equal(fifth.strikeCount, 5);
+  assert.match(fifth.disqualificationReason || '', /5 strikes/i);
+});
+
+test('parseMissingColumnError extracts PostgREST PGRST204 and Postgres 42703 column names', () => {
+  assert.deepEqual(
+    parseMissingColumnError(
+      "Could not find the 'max_strikes' column of 'arena_settings' in the schema cache"
+    ),
+    { table: 'arena_settings', column: 'max_strikes' }
+  );
+  assert.deepEqual(
+    parseMissingColumnError('column "join_pin" of relation "arena_teams" does not exist'),
+    { table: 'arena_teams', column: 'join_pin' }
+  );
+  assert.deepEqual(
+    parseMissingColumnError('column "lock_options" does not exist', 'arena_questions'),
+    { table: 'arena_questions', column: 'lock_options' }
+  );
+  assert.equal(parseMissingColumnError('network timeout'), null);
+});
+
+test('SupabaseStore gracefully strips missing schema columns so remaining columns and tables still save', async () => {
+  const missingByTable: Record<string, Set<string>> = {
+    arena_settings: new Set(['max_strikes', 'shuffle_options']),
+    arena_teams: new Set(['join_pin']),
+  };
+  const writtenTables: Array<{ table: string; cols: string[] }> = [];
+
+  const mockClient = {
+    from(table: string) {
+      return {
+        async upsert(rows: Record<string, unknown>[]) {
+          const disallowed = missingByTable[table];
+          if (disallowed && rows.length > 0) {
+            for (const col of disallowed) {
+              if (rows.some((r) => col in r)) {
+                return {
+                  error: {
+                    message: `Could not find the '${col}' column of '${table}' in the schema cache`,
+                  },
+                };
+              }
+            }
+          }
+          writtenTables.push({ table, cols: rows[0] ? Object.keys(rows[0]) : [] });
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  const store = new SupabaseStore(
+    'https://example.supabase.co',
+    'service-key',
+    mockClient as unknown as ConstructorParameters<typeof SupabaseStore>[2]
+  );
+
+  const eventConfig: EventConfigDoc = {
+    phase: 'waiting',
+    stage1DurationSec: 1800,
+    stage2DurationSec: 2700,
+    stage1CutoffScore: 100,
+    accessCode: 'CYBER26',
+    maxTeams: 0,
+    shuffleQuestions: true,
+    shuffleOptions: true,
+    shuffleChallenges: true,
+    maxStrikes: 3,
+    stage1SpeedBonus: 150,
+    stage2SpeedBonus: 200,
+    stage1StartedAtMs: null,
+    stage2StartedAtMs: null,
+  };
+
+  const team = makeTeam({ joinPin: '4821' });
+  store.save(
+    {
+      eventConfig,
+      branding: { collegeLogoUrl: null, spcaLogoUrl: null },
+      teams: { [team.teamCode]: team },
+      results: {},
+      questions: [],
+      challenges: [],
+    },
+    { immediate: true }
+  );
+
+  await store.flush();
+
+  const status = store.getStatus();
+  assert.equal(status.pendingWrites, 0);
+  assert.match(status.lastError || '', /arena_settings\.max_strikes/);
+  assert.match(status.lastError || '', /arena_teams\.join_pin/);
+  assert.ok(writtenTables.some((w) => w.table === 'arena_settings' && !w.cols.includes('max_strikes')));
+  assert.ok(writtenTables.some((w) => w.table === 'arena_teams' && !w.cols.includes('join_pin')));
+});
+

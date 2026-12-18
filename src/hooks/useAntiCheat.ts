@@ -12,7 +12,14 @@ interface UseAntiCheatOptions {
   stage: 1 | 2;
   participantToken: string;
   initialStrikeCount: number;
+  maxStrikes?: number;
   onTeamUpdated: (team: TeamDoc) => void;
+}
+
+function isInternalCodeTarget(target: EventTarget | null): HTMLTextAreaElement | null {
+  if (!(target instanceof HTMLTextAreaElement)) return null;
+  if (target.dataset.allowInternalCopy === 'true') return target;
+  return null;
 }
 
 export function useAntiCheat({
@@ -20,19 +27,25 @@ export function useAntiCheat({
   stage,
   participantToken,
   initialStrikeCount,
+  maxStrikes = 3,
   onTeamUpdated,
 }: UseAntiCheatOptions) {
   const [activeWarning, setActiveWarning] = useState<AntiCheatWarning | null>(null);
+  const [needsFullscreenReturn, setNeedsFullscreenReturn] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
   );
 
   const lastStrikeAtRef = useRef<number>(0);
+  const hiddenTimerRef = useRef<number | null>(null);
   const blurTimerRef = useRef<number | null>(null);
   const enteredFullscreenRef = useRef<boolean>(false);
   const inFlightRef = useRef<boolean>(false);
+  const internalClipboardRef = useRef<string | null>(null);
   const strikeCountRef = useRef<number>(initialStrikeCount);
   strikeCountRef.current = initialStrikeCount;
+  const maxStrikesRef = useRef<number>(maxStrikes);
+  maxStrikesRef.current = Math.max(1, maxStrikes);
 
   const onTeamUpdatedRef = useRef(onTeamUpdated);
   onTeamUpdatedRef.current = onTeamUpdated;
@@ -42,6 +55,7 @@ export function useAntiCheat({
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen();
       }
+      setNeedsFullscreenReturn(false);
     } catch {
       // Browsers may reject fullscreen outside direct user interaction
     }
@@ -49,9 +63,9 @@ export function useAntiCheat({
 
   const recordViolation = useCallback(
     async (reason: string) => {
-      if (!enabled || inFlightRef.current || strikeCountRef.current >= 3) return;
+      if (!enabled || inFlightRef.current || strikeCountRef.current >= maxStrikesRef.current) return;
       const now = Date.now();
-      if (now - lastStrikeAtRef.current < 800) {
+      if (now - lastStrikeAtRef.current < 1500) {
         return;
       }
       lastStrikeAtRef.current = now;
@@ -72,11 +86,14 @@ export function useAntiCheat({
         if (data.team) {
           onTeamUpdatedRef.current(data.team);
         }
+        if (data.cooldown || data.ignored) {
+          return;
+        }
         if (!data.disqualified) {
           setActiveWarning({
             reason,
             strikeCount: data.strikeCount,
-            maxStrikes: data.maxStrikes || 3,
+            maxStrikes: data.maxStrikes || maxStrikesRef.current,
           });
         }
       } catch {
@@ -91,36 +108,51 @@ export function useAntiCheat({
   useEffect(() => {
     if (!enabled) {
       setActiveWarning(null);
+      setNeedsFullscreenReturn(false);
       return;
     }
 
+    const clearHiddenTimer = () => {
+      if (hiddenTimerRef.current !== null) {
+        window.clearTimeout(hiddenTimerRef.current);
+        hiddenTimerRef.current = null;
+      }
+    };
+
+    const clearBlurTimer = () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+    };
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        if (blurTimerRef.current !== null) {
-          window.clearTimeout(blurTimerRef.current);
-          blurTimerRef.current = null;
-        }
-        void recordViolation('Tab switch or window minimized detected');
+        clearBlurTimer();
+        clearHiddenTimer();
+        hiddenTimerRef.current = window.setTimeout(() => {
+          hiddenTimerRef.current = null;
+          if (document.hidden) {
+            void recordViolation('Tab hidden for more than 2 seconds');
+          }
+        }, 2000);
+      } else {
+        clearHiddenTimer();
       }
     };
 
     const handleWindowBlur = () => {
-      if (blurTimerRef.current !== null) {
-        window.clearTimeout(blurTimerRef.current);
-      }
+      clearBlurTimer();
       blurTimerRef.current = window.setTimeout(() => {
         blurTimerRef.current = null;
         if (!document.hidden && !document.hasFocus()) {
-          void recordViolation('Window focus lost');
+          void recordViolation('Window focus lost for more than 3 seconds');
         }
-      }, 500);
+      }, 3000);
     };
 
     const handleWindowFocus = () => {
-      if (blurTimerRef.current !== null) {
-        window.clearTimeout(blurTimerRef.current);
-        blurTimerRef.current = null;
-      }
+      clearBlurTimer();
     };
 
     const handleFullscreenChange = () => {
@@ -128,39 +160,48 @@ export function useAntiCheat({
       setIsFullscreen(fsActive);
       if (fsActive) {
         enteredFullscreenRef.current = true;
+        setNeedsFullscreenReturn(false);
       } else if (enteredFullscreenRef.current) {
-        void recordViolation('Fullscreen exited');
+        setNeedsFullscreenReturn(true);
+        void recordViolation('Exited fullscreen mode');
       }
     };
 
-    const handleContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
-      void recordViolation('Right-click context menu blocked');
+    const handleCopyOrCut = (e: ClipboardEvent) => {
+      const editor = isInternalCodeTarget(e.target);
+      if (!editor) {
+        e.preventDefault();
+        return;
+      }
+      const start = editor.selectionStart ?? 0;
+      const end = editor.selectionEnd ?? 0;
+      const selected = editor.value.slice(start, end);
+      internalClipboardRef.current = selected;
+    };
+
+    const handlePaste = (e: ClipboardEvent) => {
+      const editor = isInternalCodeTarget(e.target);
+      if (!editor) {
+        e.preventDefault();
+        return;
+      }
+      const pasted = e.clipboardData?.getData('text') ?? '';
+      if (internalClipboardRef.current === null || pasted !== internalClipboardRef.current) {
+        // Silently block external paste (never strike for normal coding paste attempts)
+        e.preventDefault();
+      }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const keyLower = e.key.toLowerCase();
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        void recordViolation('Escape key / fullscreen exit attempted');
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && keyLower === 'c') {
-        e.preventDefault();
-        void recordViolation('Copy shortcut (Ctrl/Cmd+C) blocked');
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && keyLower === 'v') {
-        e.preventDefault();
-        void recordViolation('Paste shortcut (Ctrl/Cmd+V) blocked');
-        return;
-      }
+      // Silently prevent DevTools shortcuts without striking
       if (
         e.key === 'F12' ||
-        ((e.ctrlKey || e.metaKey) && e.shiftKey && (keyLower === 'i' || keyLower === 'j' || keyLower === 'c'))
+        ((e.ctrlKey || e.metaKey) &&
+          e.shiftKey &&
+          (keyLower === 'i' || keyLower === 'j' || keyLower === 'c'))
       ) {
         e.preventDefault();
-        void recordViolation('Developer tools shortcut blocked');
       }
     };
 
@@ -168,19 +209,21 @@ export function useAntiCheat({
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
-    document.addEventListener('contextmenu', handleContextMenu);
+    document.addEventListener('copy', handleCopyOrCut, true);
+    document.addEventListener('cut', handleCopyOrCut, true);
+    document.addEventListener('paste', handlePaste, true);
     window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
-      if (blurTimerRef.current !== null) {
-        window.clearTimeout(blurTimerRef.current);
-        blurTimerRef.current = null;
-      }
+      clearHiddenTimer();
+      clearBlurTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      document.removeEventListener('contextmenu', handleContextMenu);
+      document.removeEventListener('copy', handleCopyOrCut, true);
+      document.removeEventListener('cut', handleCopyOrCut, true);
+      document.removeEventListener('paste', handlePaste, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [enabled, recordViolation]);
@@ -193,6 +236,7 @@ export function useAntiCheat({
   return {
     activeWarning,
     isFullscreen,
+    needsFullscreenReturn,
     requestFullscreen,
     dismissWarningAndResume,
   };

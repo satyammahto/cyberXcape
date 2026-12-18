@@ -239,13 +239,15 @@ export function gradeStage1(
 export function evaluateTeamStage1Qualification(
   team: TeamDoc,
   stage1Score: number,
-  minScore: number
+  minScore: number,
+  maxStrikes: number = SCHEMA_LIMITS.maxStrikes
 ): { status: QualificationStatus; reason: string | null } {
-  if (team.strikeCount >= SCHEMA_LIMITS.maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
+  const limit = Math.max(1, maxStrikes);
+  if (team.strikeCount >= limit || team.qualificationStatus === 'DISQUALIFIED') {
     return {
       status: 'DISQUALIFIED',
       reason:
-        team.disqualificationReason || 'Disqualified: Anti-cheat limit reached (3 strikes)',
+        team.disqualificationReason || `Disqualified: Anti-cheat limit reached (${limit} strikes)`,
     };
   }
   if (!team.accessGranted) {
@@ -273,7 +275,8 @@ export function applyAntiCheatStrike(
   team: TeamDoc,
   stage: 1 | 2,
   reason: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  maxStrikes: number = SCHEMA_LIMITS.maxStrikes
 ): {
   strikeCount: number;
   violations: AntiCheatViolation[];
@@ -281,6 +284,7 @@ export function applyAntiCheatStrike(
   disqualificationReason: string | null;
   disqualified: boolean;
 } {
+  const limit = Math.max(1, maxStrikes);
   const sanitizedReason =
     String(reason || 'Proctoring rule violation')
       .trim()
@@ -295,15 +299,15 @@ export function applyAntiCheatStrike(
       isoTime: new Date(nowMs).toISOString(),
     },
   ];
-  const nextCount = Math.min(SCHEMA_LIMITS.maxStrikes, (team.strikeCount || 0) + 1);
-  const reachedLimit = nextCount >= SCHEMA_LIMITS.maxStrikes;
+  const nextCount = Math.min(limit, (team.strikeCount || 0) + 1);
+  const reachedLimit = nextCount >= limit;
 
   return {
     strikeCount: nextCount,
     violations: nextViolations,
     qualificationStatus: reachedLimit ? 'DISQUALIFIED' : team.qualificationStatus,
     disqualificationReason: reachedLimit
-      ? 'Disqualified: Anti-cheat limit reached (3 strikes)'
+      ? `Disqualified: Anti-cheat limit reached (${limit} strikes)`
       : team.disqualificationReason ?? null,
     disqualified: reachedLimit,
   };

@@ -18,7 +18,10 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
     stage2DurationMin: String(Math.round(cfg.stage2DurationSec / 60)),
     stage1CutoffScore: String(cfg.stage1CutoffScore ?? 100),
     maxTeams: String(cfg.maxTeams ?? 0),
-    shuffleQuestions: Boolean(cfg.shuffleQuestions),
+    shuffleQuestions: cfg.shuffleQuestions !== false,
+    shuffleOptions: cfg.shuffleOptions !== false,
+    shuffleChallenges: cfg.shuffleChallenges !== false,
+    maxStrikes: String(cfg.maxStrikes ?? 3),
     stage1SpeedBonus: String(cfg.stage1SpeedBonus ?? 150),
     stage2SpeedBonus: String(cfg.stage2SpeedBonus ?? 200),
   });
@@ -48,6 +51,7 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
           stage2DurationMin: Number(form.stage2DurationMin),
           stage1CutoffScore: Number(form.stage1CutoffScore),
           maxTeams: Number(form.maxTeams),
+          maxStrikes: Number(form.maxStrikes),
           stage1SpeedBonus: Number(form.stage1SpeedBonus),
           stage2SpeedBonus: Number(form.stage2SpeedBonus),
         },
@@ -80,12 +84,15 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
         subtitle={live ? 'A stage is live: a new duration applies to the running timer too.' : 'Applies to the next stage you start.'}
       >
         <form onSubmit={saveSettings} className="space-y-5">
-          <div className="grid sm:grid-cols-2 gap-4">
+          <div className="grid sm:grid-cols-3 gap-4">
             <Field label="Access code (shared with participants)" htmlFor="s-code">
               <input id="s-code" value={form.accessCode} onChange={(e) => set({ accessCode: e.target.value.toUpperCase() })} className={`${monoInputCls} uppercase tracking-widest`} />
             </Field>
             <Field label="Max squads" htmlFor="s-max" hint="0 = no limit">
               <input id="s-max" type="number" min={0} value={form.maxTeams} onChange={(e) => set({ maxTeams: e.target.value })} className={inputCls} />
+            </Field>
+            <Field label="Max anti-cheat strikes" htmlFor="s-strikes" hint="1 to 20 (default 3)">
+              <input id="s-strikes" type="number" min={1} max={20} value={form.maxStrikes} onChange={(e) => set({ maxStrikes: e.target.value })} className={inputCls} />
             </Field>
           </div>
 
@@ -102,13 +109,19 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
                 <input id="s-b1" type="number" min={0} value={form.stage1SpeedBonus} onChange={(e) => set({ stage1SpeedBonus: e.target.value })} className={inputCls} />
               </Field>
             </div>
-            <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
-              <input type="checkbox" checked={form.shuffleQuestions} onChange={(e) => set({ shuffleQuestions: e.target.checked })} className="accent-[#22C55E]" />
-              Shuffle question order for each squad
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
+                <input type="checkbox" checked={form.shuffleQuestions} onChange={(e) => set({ shuffleQuestions: e.target.checked })} className="accent-[#22C55E]" />
+                Shuffle question order for each squad
+              </label>
+              <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
+                <input type="checkbox" checked={form.shuffleOptions} onChange={(e) => set({ shuffleOptions: e.target.checked })} className="accent-[#22C55E]" />
+                Shuffle answer options for each squad
+              </label>
+            </div>
           </fieldset>
 
-          <fieldset className="p-4 rounded-lg border border-[#22C55E]/15">
+          <fieldset className="p-4 rounded-lg border border-[#22C55E]/15 space-y-4">
             <legend className="px-2 text-xs font-mono uppercase text-[#4ADE80]">Stage 2 · Programs</legend>
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Duration (minutes)" htmlFor="s-d2">
@@ -118,6 +131,10 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
                 <input id="s-b2" type="number" min={0} value={form.stage2SpeedBonus} onChange={(e) => set({ stage2SpeedBonus: e.target.value })} className={inputCls} />
               </Field>
             </div>
+            <label className="flex items-center gap-2 text-sm text-[#CBD5CE]">
+              <input type="checkbox" checked={form.shuffleChallenges} onChange={(e) => set({ shuffleChallenges: e.target.checked })} className="accent-[#22C55E]" />
+              Shuffle program order for each squad
+            </label>
           </fieldset>
 
           <button type="submit" className={btnPrimary}>

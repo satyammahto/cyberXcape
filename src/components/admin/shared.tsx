@@ -2,8 +2,11 @@ import React from 'react';
 import type {
   BrandingConfigDoc,
   ChallengeDoc,
+  DbStatus,
   EventConfigDoc,
   McqQuestionDoc,
+  MultiInstanceConflict,
+  OnlineByStage,
   QualificationStatus,
   StageResultDoc,
   TeamDoc,
@@ -19,6 +22,9 @@ export interface AdminSnapshot {
   challenges: ChallengeDoc[];
   storage: 'file' | 'supabase';
   serverNowMs: number;
+  onlineByStage?: OnlineByStage;
+  dbStatus?: DbStatus;
+  multiInstanceConflict?: MultiInstanceConflict;
 }
 
 export interface PendingConfirmAction {
@@ -37,6 +43,7 @@ export type AdminApi = <T = Record<string, unknown>>(
 export interface AdminTabProps {
   snap: AdminSnapshot;
   api: AdminApi;
+  adminToken?: string | null;
   notify: (msg: string) => void;
   fail: (err: unknown) => void;
   confirm: (action: PendingConfirmAction) => void;
@@ -67,8 +74,8 @@ export function formatClock(ms: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export function strikeBadgeClasses(strikeCount: number, dq: boolean): string {
-  if (dq || strikeCount >= 3) return 'bg-red-950/70 border-red-500/60 text-red-300';
+export function strikeBadgeClasses(strikeCount: number, dq: boolean, maxStrikes = 3): string {
+  if (dq || strikeCount >= maxStrikes) return 'bg-red-950/70 border-red-500/60 text-red-300';
   if (strikeCount > 0) return 'bg-amber-950/70 border-amber-500/60 text-amber-300';
   return 'bg-[#0C1D13] border-[#22C55E]/35 text-[#86EFAC]';
 }

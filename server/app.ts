@@ -3,15 +3,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
+import multer from 'multer';
 import {
+  type AdminResultsDetailsResponse,
   type BrandingConfigDoc,
   type ChallengeDoc,
   type ChallengeTestCase,
   type EventConfigDoc,
   type McqQuestionDoc,
+  type MultiInstanceConflict,
+  type OnlineByStage,
   type TeamDetail,
   type EventPhase,
   type QualificationStatus,
+  type QuestionAccuracyStat,
   SCHEMA_LIMITS,
   type StageResultDoc,
   type TeamDoc,
@@ -22,10 +27,12 @@ import {
   DEFAULT_STAGE2_CHALLENGES,
   activeChallenges,
   activeQuestions,
-  getSanitizedStage1Questions,
-  getSanitizedStage2Challenges,
-  shuffleForTeam,
+  getSanitizedStage1QuestionsForTeam,
+  getSanitizedStage2ChallengesForTeam,
+  mapStage1AnswersToDisplayed,
+  mapStage1AnswersToOriginal,
 } from './challenges.ts';
+import { PdfImportError, type PdfExtractOptions, extractQuestionsFromPdfBuffer } from './pdfImport.ts';
 import { type PersistedState, type StateStore, FileStore, SupabaseStore, createStoreFromEnv } from './store.ts';
 import {
   type AdminTokenPayload,
@@ -55,6 +62,10 @@ export interface CyberxcapeAppOptions {
   stateFile?: string;
   /** Override the persistence layer (defaults to Supabase if env is set, else the state file). */
   store?: StateStore;
+  /** Anti-cheat per-team strike cooldown in milliseconds (default 10_000). */
+  strikeCooldownMs?: number;
+  /** Optional overrides for PDF extraction (used in tests). */
+  pdfExtractOptions?: PdfExtractOptions;
 }
 
 const cloneQuestions = (qs: McqQuestionDoc[]) => qs.map((q) => ({ ...q, options: [...q.options] }));
@@ -78,7 +89,10 @@ function createDefaultState(): PersistedState {
       stage1StartedAtMs: null,
       stage2StartedAtMs: null,
       maxTeams: 0,
-      shuffleQuestions: false,
+      shuffleQuestions: true,
+      shuffleOptions: true,
+      shuffleChallenges: true,
+      maxStrikes: SCHEMA_LIMITS.maxStrikes,
       stage1SpeedBonus: 150,
       stage2SpeedBonus: 200,
       updatedAt: nowIso,
@@ -101,6 +115,7 @@ function hydrateTeamDefaults(raw: Partial<TeamDoc>): TeamDoc {
     teamName: String(raw.teamName || ''),
     teamMode: raw.teamMode === 'duo' ? 'duo' : 'solo',
     memberNames: Array.isArray(raw.memberNames) ? raw.memberNames : [],
+    joinPin: typeof raw.joinPin === 'string' && raw.joinPin.trim() ? raw.joinPin.trim() : undefined,
     accessGranted: Boolean(raw.accessGranted ?? true),
     qualificationStatus: raw.qualificationStatus || 'PENDING',
     disqualificationReason: raw.disqualificationReason ?? null,
@@ -201,6 +216,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   /** Resolves once saved state has been loaded from the store. */
   ready: Promise<void>;
   store: StateStore;
+  close: () => void;
 } {
   const STATE_FILE = options.stateFile
     ? path.resolve(options.stateFile)
@@ -208,28 +224,42 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   const ADMIN_ID = (options.adminId ?? process.env.ADMIN_ID ?? 'ADMIN').trim();
   const isProduction = process.env.NODE_ENV === 'production';
   const envAdminPassword = options.adminPassword ?? process.env.ADMIN_PASSWORD;
-  // In production there is no default password: admin login stays locked until ADMIN_PASSWORD is set.
-  const ADMIN_PASSWORD =
-    envAdminPassword && envAdminPassword !== 'MY_ADMIN_PASSWORD'
-      ? envAdminPassword
-      : isProduction
-        ? ''
-        : 'cyberxcape2026';
-  if (!ADMIN_PASSWORD) {
-    console.error('[security] ADMIN_PASSWORD is not set. Admin login is disabled until you set it.');
-  }
-  if (!options.hmacSecret && !process.env.CYBERXCAPE_HMAC_SECRET && isProduction) {
-    console.warn(
-      '[security] CYBERXCAPE_HMAC_SECRET is not set. Sessions will reset and saved score proofs will show as Unverified after every restart.'
+  const hasRealAdminPassword = Boolean(envAdminPassword && envAdminPassword !== 'MY_ADMIN_PASSWORD');
+  const ADMIN_PASSWORD = hasRealAdminPassword
+    ? (envAdminPassword as string)
+    : isProduction
+      ? ''
+      : 'cyberxcape2026';
+
+  const envHmac = options.hmacSecret ?? process.env.CYBERXCAPE_HMAC_SECRET;
+  const hasRealHmac = Boolean(envHmac && !envHmac.startsWith('MY_'));
+
+  if (isProduction && (!ADMIN_PASSWORD || !hasRealHmac)) {
+    const missing = [
+      !ADMIN_PASSWORD ? 'ADMIN_PASSWORD' : null,
+      !hasRealHmac ? 'CYBERXCAPE_HMAC_SECRET' : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    throw new Error(
+      `[security] Missing required production environment variable(s): ${missing}. Refusing to start in NODE_ENV=production without explicit secrets.`
     );
   }
-  const HMAC_SECRET =
-    options.hmacSecret ??
-    process.env.CYBERXCAPE_HMAC_SECRET ??
-    crypto.randomBytes(32).toString('hex');
 
+  const HMAC_SECRET = hasRealHmac
+    ? (envHmac as string)
+    : crypto.randomBytes(32).toString('hex');
+
+  const strikeCooldownMs = options.strikeCooldownMs ?? 10_000;
   const store: StateStore =
     options.store ?? (options.stateFile ? new FileStore(STATE_FILE) : createStoreFromEnv(STATE_FILE));
+  const instanceId = crypto.randomBytes(6).toString('hex');
+  let multiInstanceConflict: MultiInstanceConflict = {
+    active: false,
+    otherInstanceId: null,
+    detectedAt: null,
+  };
+  let heartbeatTimer: NodeJS.Timeout | null = null;
 
   const hydrate = (parsed: Partial<PersistedState> | null): PersistedState => {
     const def = createDefaultState();
@@ -240,14 +270,28 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         teams[code] = hydrateTeamDefaults(t);
       }
     }
+    const ec: Partial<EventConfigDoc> = parsed.eventConfig || {};
     return {
-      eventConfig: { ...def.eventConfig, ...(parsed.eventConfig || {}) },
+      eventConfig: {
+        ...def.eventConfig,
+        ...ec,
+        shuffleQuestions: ec.shuffleQuestions ?? def.eventConfig.shuffleQuestions,
+        shuffleOptions: ec.shuffleOptions ?? def.eventConfig.shuffleOptions,
+        shuffleChallenges: ec.shuffleChallenges ?? def.eventConfig.shuffleChallenges,
+        maxStrikes: typeof ec.maxStrikes === 'number' && ec.maxStrikes >= 1 ? ec.maxStrikes : def.eventConfig.maxStrikes,
+      },
       branding: { ...def.branding, ...(parsed.branding || {}) },
       teams,
       results: parsed.results && typeof parsed.results === 'object' ? parsed.results : {},
       questions:
         Array.isArray(parsed.questions) && parsed.questions.length > 0
-          ? parsed.questions.map((q) => ({ ...q, negativePoints: q.negativePoints ?? 0, explanation: q.explanation ?? '', isActive: q.isActive ?? true }))
+          ? parsed.questions.map((q) => ({
+              ...q,
+              negativePoints: q.negativePoints ?? 0,
+              explanation: q.explanation ?? '',
+              lockOptions: Boolean(q.lockOptions),
+              isActive: q.isActive ?? true,
+            }))
           : def.questions,
       challenges:
         Array.isArray(parsed.challenges) && parsed.challenges.length > 0
@@ -260,9 +304,26 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   const state: PersistedState = hydrate(store.loadSync ? store.loadSync() : null);
   let isReady = store.kind === 'file';
 
+  const runHeartbeat = async () => {
+    if (!store.checkAndBeatRuntimeLock) return;
+    const outcome = await store.checkAndBeatRuntimeLock(instanceId);
+    const prevActive = multiInstanceConflict.active;
+    const prevOther = multiInstanceConflict.otherInstanceId;
+    multiInstanceConflict = outcome.conflict
+      ? {
+          active: true,
+          otherInstanceId: outcome.otherInstanceId,
+          detectedAt: multiInstanceConflict.detectedAt || new Date().toISOString(),
+        }
+      : { active: false, otherInstanceId: null, detectedAt: null };
+    if (outcome.conflict !== prevActive || outcome.otherInstanceId !== prevOther) {
+      broadcastAdminState();
+    }
+  };
+
   const ready: Promise<void> = isReady
     ? Promise.resolve()
-    : store.load().then((loaded) => {
+    : store.load().then(async (loaded) => {
         const next = hydrate(loaded);
         Object.assign(state, next);
         if (store instanceof SupabaseStore) {
@@ -271,6 +332,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
           store.save(state, { immediate: true });
         }
         isReady = true;
+        await runHeartbeat();
+        if (store.checkAndBeatRuntimeLock && !heartbeatTimer) {
+          heartbeatTimer = setInterval(() => {
+            void runHeartbeat();
+          }, 10_000);
+          heartbeatTimer.unref?.();
+        }
       });
 
   /** Write-through after an important change (stage transitions, submits, admin edits). */
@@ -283,6 +351,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     store.save(state);
   };
 
+  const getMaxStrikes = (): number =>
+    Math.max(1, state.eventConfig.maxStrikes ?? SCHEMA_LIMITS.maxStrikes);
+
   const generateTeamCode = (): string => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
@@ -291,6 +362,8 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
     return state.teams[code] ? generateTeamCode() : code;
   };
+
+  const generateJoinPin = (): string => String(crypto.randomInt(0, 10_000)).padStart(4, '0');
 
   const computeVerificationMap = (): Record<string, boolean> => {
     const map: Record<string, boolean> = {};
@@ -322,6 +395,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   interface SseClient {
     res: Response;
     teamCode?: string;
+    lastEventConfigJson?: string;
   }
 
   const participantStreams = new Set<SseClient>();
@@ -337,34 +411,79 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     stage2DurationSec: state.eventConfig.stage2DurationSec,
     stage1StartedAtMs: state.eventConfig.stage1StartedAtMs,
     stage2StartedAtMs: state.eventConfig.stage2StartedAtMs,
+    maxStrikes: getMaxStrikes(),
     updatedAt: state.eventConfig.updatedAt,
   });
+
+  const sanitizeTeamForParticipant = (team: TeamDoc): TeamDoc => {
+    const shuffleOpts = Boolean(state.eventConfig.shuffleOptions ?? true);
+    return {
+      ...team,
+      stage1Draft: mapStage1AnswersToDisplayed(
+        team.stage1Draft || {},
+        state.questions,
+        team.teamCode,
+        shuffleOpts
+      ),
+    };
+  };
+
+  const computeOnlineByStage = (): OnlineByStage => {
+    let waiting = 0;
+    let stage1 = 0;
+    let stage2 = 0;
+    const phase = state.eventConfig.phase;
+    const maxStrikes = getMaxStrikes();
+    for (const client of participantStreams) {
+      const team = client.teamCode ? state.teams[client.teamCode] : undefined;
+      if (!team) continue;
+      const eligible = team.accessGranted && team.qualificationStatus !== 'DISQUALIFIED' && team.strikeCount < maxStrikes;
+      if (phase === 'stage1' && eligible && !team.stage1SubmittedAtMs) {
+        stage1 += 1;
+      } else if (phase === 'stage2' && eligible && team.qualificationStatus === 'QUALIFIED' && !team.stage2SubmittedAtMs) {
+        stage2 += 1;
+      } else {
+        waiting += 1;
+      }
+    }
+    return { waiting, stage1, stage2, total: waiting + stage1 + stage2 };
+  };
 
   const broadcastTeamState = (teamCode: string): void => {
     const team = state.teams[teamCode];
     if (!team) return;
+    const sanitizedTeam = sanitizeTeamForParticipant(team);
     const eventConfig = sanitizeEventConfigForParticipant();
+    const cfgJson = JSON.stringify(eventConfig);
+    const nowMs = Date.now();
     for (const client of participantStreams) {
       if (client.teamCode !== teamCode) continue;
-      writeSse(client.res, {
-        eventConfig,
-        branding: state.branding,
-        team,
-        serverNowMs: Date.now(),
-      });
+      const payload: Record<string, unknown> = {
+        team: sanitizedTeam,
+        serverNowMs: nowMs,
+      };
+      if (client.lastEventConfigJson !== cfgJson) {
+        client.lastEventConfigJson = cfgJson;
+        payload.eventConfig = eventConfig;
+        payload.branding = state.branding;
+      }
+      writeSse(client.res, payload);
     }
   };
 
   const broadcastParticipantState = (): void => {
     const eventConfig = sanitizeEventConfigForParticipant();
+    const cfgJson = JSON.stringify(eventConfig);
+    const nowMs = Date.now();
     for (const client of participantStreams) {
       if (!client.teamCode) continue;
-      const team = state.teams[client.teamCode] || null;
+      const rawTeam = state.teams[client.teamCode] || null;
+      client.lastEventConfigJson = cfgJson;
       writeSse(client.res, {
         eventConfig,
         branding: state.branding,
-        team,
-        serverNowMs: Date.now(),
+        team: rawTeam ? sanitizeTeamForParticipant(rawTeam) : null,
+        serverNowMs: nowMs,
       });
     }
   };
@@ -378,13 +497,37 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     questions: [...state.questions].sort((a, b) => a.position - b.position),
     challenges: [...state.challenges].sort((a, b) => a.position - b.position),
     storage: store.kind,
+    dbStatus: store.getStatus(),
+    multiInstanceConflict,
+    onlineByStage: computeOnlineByStage(),
     serverNowMs: Date.now(),
   });
 
-  const broadcastAdminState = (): void => {
+  let lastAdminBroadcastMs = 0;
+  let adminBroadcastTimer: NodeJS.Timeout | null = null;
+
+  const flushAdminBroadcast = (): void => {
+    adminBroadcastTimer = null;
+    lastAdminBroadcastMs = Date.now();
+    if (adminStreams.size === 0) return;
     const snapshot = buildAdminSnapshot();
     for (const res of adminStreams) {
       writeSse(res, snapshot);
+    }
+  };
+
+  const broadcastAdminState = (): void => {
+    if (adminStreams.size === 0) return;
+    const elapsed = Date.now() - lastAdminBroadcastMs;
+    if (elapsed >= 500) {
+      if (adminBroadcastTimer) {
+        clearTimeout(adminBroadcastTimer);
+        adminBroadcastTimer = null;
+      }
+      flushAdminBroadcast();
+    } else if (!adminBroadcastTimer) {
+      adminBroadcastTimer = setTimeout(flushAdminBroadcast, 500 - elapsed);
+      adminBroadcastTimer.unref?.();
     }
   };
 
@@ -518,6 +661,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   };
 
   const assertStage1Allowed = (team: TeamDoc, res: Response): boolean => {
+    const maxStrikes = getMaxStrikes();
     if (state.eventConfig.phase !== 'stage1') {
       res.status(403).json({ error: 'Stage 1 has not been started by the Admin or has ended.' });
       return false;
@@ -526,9 +670,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       res.status(403).json({ error: 'Squad admission is paused by the Admin.' });
       return false;
     }
-    if (team.strikeCount >= SCHEMA_LIMITS.maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
+    if (team.strikeCount >= maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
       res.status(403).json({
-        error: team.disqualificationReason || 'Disqualified: Anti-cheat limit reached (3 strikes).',
+        error:
+          team.disqualificationReason ||
+          `Disqualified: Anti-cheat limit reached (${maxStrikes} strikes).`,
       });
       return false;
     }
@@ -541,6 +687,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   };
 
   const assertStage2Allowed = (team: TeamDoc, res: Response): boolean => {
+    const maxStrikes = getMaxStrikes();
     if (state.eventConfig.phase !== 'stage2') {
       res.status(403).json({ error: 'Stage 2 has not been started by the Admin or has ended.' });
       return false;
@@ -549,7 +696,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       res.status(403).json({ error: 'Squad admission is paused by the Admin.' });
       return false;
     }
-    if (team.strikeCount >= SCHEMA_LIMITS.maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
+    if (team.strikeCount >= maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
       res.status(403).json({
         error: team.disqualificationReason || 'Disqualified from competition.',
       });
@@ -567,12 +714,19 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     return true;
   };
 
-  const loginRateLimiter = createSlidingWindowRateLimiter({ maxAttempts: 10, windowMs: 60_000 });
-  const enterRateLimiter = createSlidingWindowRateLimiter({ maxAttempts: 20, windowMs: 60_000 });
+  const loginRateLimiter = createSlidingWindowRateLimiter({ maxAttempts: 30, windowMs: 60_000 });
+  const enterIpLimiter = createSlidingWindowRateLimiter({ maxAttempts: 600, windowMs: 60_000 });
+  const enterSquadLimiter = createSlidingWindowRateLimiter({ maxAttempts: 10, windowMs: 60_000 });
+  const lastTeamStrikeAt = new Map<string, number>();
+
+  const pdfUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024, files: 1 },
+  });
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -591,6 +745,22 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     res.status(503).json({ error: 'Server is starting up. Try again in a moment.' });
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      storage: store.kind,
+      phase: state.eventConfig.phase,
+      sseClients: {
+        participants: participantStreams.size,
+        admins: adminStreams.size,
+        onlineByStage: computeOnlineByStage(),
+      },
+      dbStatus: store.getStatus(),
+      multiInstanceConflict,
+      serverNowMs: Date.now(),
+    });
+  });
+
   app.get('/api/time', (_req, res) => {
     res.json({ serverNowMs: Date.now() });
   });
@@ -603,11 +773,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   });
 
   app.post('/api/participant/enter', (req, res) => {
-    const rate = enterRateLimiter.check(req.ip || 'unknown');
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
+    const ipRate = enterIpLimiter.check(req.ip || 'unknown');
+    if (!ipRate.allowed) {
+      res.setHeader('Retry-After', String(ipRate.retryAfterSec));
       res.status(429).json({
-        error: `Too many room entry attempts. Try again in ${rate.retryAfterSec}s.`,
+        error: `Too many room entry attempts. Try again in ${ipRate.retryAfterSec}s.`,
       });
       return;
     }
@@ -616,12 +786,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       teamName?: string;
       memberName?: string;
       teamMode?: TeamMode;
+      joinPin?: string;
     };
 
     const accessCode = String(body.accessCode || '').trim().toUpperCase();
     const teamName = String(body.teamName || '').trim().replace(/\s+/g, ' ');
     const memberName = String(body.memberName || '').trim().replace(/\s+/g, ' ');
     const requestedMode: TeamMode = body.teamMode === 'duo' ? 'duo' : 'solo';
+    const providedPin = String(body.joinPin || '').trim();
 
     if (
       !accessCode ||
@@ -640,7 +812,17 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
 
     const normalizedTarget = normalizeTeamName(teamName);
+    const squadRate = enterSquadLimiter.check(`${accessCode}:${normalizedTarget}`);
+    if (!squadRate.allowed) {
+      res.setHeader('Retry-After', String(squadRate.retryAfterSec));
+      res.status(429).json({
+        error: `Too many join attempts for this squad. Try again in ${squadRate.retryAfterSec}s.`,
+      });
+      return;
+    }
+
     let team = Object.values(state.teams).find((t) => normalizeTeamName(t.teamName) === normalizedTarget);
+    let created = false;
 
     if (!team) {
       const maxTeams = state.eventConfig.maxTeams ?? 0;
@@ -650,11 +832,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       }
       const nowMs = Date.now();
       const teamCode = generateTeamCode();
+      const joinPin = generateJoinPin();
       team = {
         teamCode,
         teamName,
         teamMode: requestedMode,
         memberNames: memberName ? [memberName] : [],
+        joinPin,
         accessGranted: true,
         qualificationStatus: 'PENDING',
         disqualificationReason: null,
@@ -674,15 +858,41 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         createdAt: new Date(nowMs).toISOString(),
       };
       state.teams[teamCode] = team;
+      created = true;
       persistState();
-      broadcastAll();
-    } else if (
-      memberName &&
-      !team.memberNames.some((m) => m.toLowerCase() === memberName.toLowerCase())
-    ) {
-      team.memberNames.push(memberName);
-      persistState();
-      broadcastAll();
+      broadcastTeamState(team.teamCode);
+      broadcastAdminState();
+    } else {
+      if (team.joinPin && (!providedPin || !constantTimeEquals(providedPin, team.joinPin))) {
+        res.status(403).json({
+          error: providedPin
+            ? 'Invalid Squad PIN. Ask your squad creator or the organizer desk.'
+            : 'This squad already exists. Enter the 4-digit Squad PIN to join.',
+          needsPin: true,
+        });
+        return;
+      }
+
+      const maxMembers = team.teamMode === 'duo' ? 2 : 1;
+      const alreadyListed =
+        memberName &&
+        team.memberNames.some((m) => m.toLowerCase() === memberName.toLowerCase());
+
+      if (memberName && !alreadyListed) {
+        if (team.memberNames.length >= maxMembers) {
+          res.status(403).json({
+            error:
+              team.teamMode === 'duo'
+                ? 'This Duo squad already has 2 members.'
+                : 'This Solo squad already has 1 member.',
+          });
+          return;
+        }
+        team.memberNames.push(memberName);
+        persistState();
+        broadcastTeamState(team.teamCode);
+        broadcastAdminState();
+      }
     }
 
     const sessionMemberName = memberName || team.teamName;
@@ -701,7 +911,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     res.json({
       token,
-      team,
+      created,
+      joinPin: team.joinPin ?? null,
+      team: sanitizeTeamForParticipant(team),
       memberName: sessionMemberName,
       eventConfig: sanitizeEventConfigForParticipant(),
       branding: state.branding,
@@ -724,7 +936,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
     res.json({
       authenticated: true,
-      team,
+      team: sanitizeTeamForParticipant(team),
       memberName: payload.memberName,
       eventConfig: sanitizeEventConfigForParticipant(),
       branding: state.branding,
@@ -741,15 +953,21 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const client: SseClient = { res, teamCode: auth.team.teamCode };
+    const eventConfig = sanitizeEventConfigForParticipant();
+    const client: SseClient = {
+      res,
+      teamCode: auth.team.teamCode,
+      lastEventConfigJson: JSON.stringify(eventConfig),
+    };
     participantStreams.add(client);
 
     writeSse(res, {
-      eventConfig: sanitizeEventConfigForParticipant(),
+      eventConfig,
       branding: state.branding,
-      team: auth.team,
+      team: sanitizeTeamForParticipant(auth.team),
       serverNowMs: Date.now(),
     });
+    broadcastAdminState();
 
     const keepAlive = setInterval(() => {
       res.write(': ping\n\n');
@@ -758,6 +976,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     req.on('close', () => {
       clearInterval(keepAlive);
       participantStreams.delete(client);
+      broadcastAdminState();
     });
   });
 
@@ -765,13 +984,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     const auth = requireParticipant(req, res);
     if (!auth) return;
     const team = auth.team;
+    const maxStrikes = getMaxStrikes();
 
-    if (team.strikeCount >= SCHEMA_LIMITS.maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
+    if (team.strikeCount >= maxStrikes || team.qualificationStatus === 'DISQUALIFIED') {
       res.json({
         strikeCount: team.strikeCount,
-        maxStrikes: SCHEMA_LIMITS.maxStrikes,
+        maxStrikes,
         disqualified: true,
-        team,
+        team: sanitizeTeamForParticipant(team),
       });
       return;
     }
@@ -793,7 +1013,28 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       return;
     }
 
-    const updated = applyAntiCheatStrike(team, stage, body.reason || 'Proctoring violation', Date.now());
+    const nowMs = Date.now();
+    const lastAt = lastTeamStrikeAt.get(team.teamCode) || 0;
+    if (strikeCooldownMs > 0 && nowMs - lastAt < strikeCooldownMs) {
+      res.json({
+        ignored: true,
+        cooldown: true,
+        strikeCount: team.strikeCount,
+        maxStrikes,
+        disqualified: false,
+        team: sanitizeTeamForParticipant(team),
+      });
+      return;
+    }
+    lastTeamStrikeAt.set(team.teamCode, nowMs);
+
+    const updated = applyAntiCheatStrike(
+      team,
+      stage,
+      body.reason || 'Proctoring violation',
+      nowMs,
+      maxStrikes
+    );
     team.strikeCount = updated.strikeCount;
     team.violations = updated.violations;
     team.qualificationStatus = updated.qualificationStatus;
@@ -806,13 +1047,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
 
     persistState();
-    broadcastAll();
+    broadcastTeamState(team.teamCode);
+    broadcastAdminState();
 
     res.json({
       strikeCount: team.strikeCount,
-      maxStrikes: SCHEMA_LIMITS.maxStrikes,
+      maxStrikes,
       disqualified: updated.disqualified,
-      team,
+      team: sanitizeTeamForParticipant(team),
     });
   });
 
@@ -824,13 +1066,22 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (!auth.team.stage1StartedAtMs) {
       auth.team.stage1StartedAtMs = state.eventConfig.stage1StartedAtMs || Date.now();
       persistState();
-      broadcastAll();
+      broadcastTeamState(auth.team.teamCode);
+      broadcastAdminState();
     }
+    const shuffleQuestions = Boolean(state.eventConfig.shuffleQuestions ?? true);
+    const shuffleOptions = Boolean(state.eventConfig.shuffleOptions ?? true);
     res.json({
-      questions: state.eventConfig.shuffleQuestions
-        ? shuffleForTeam(getSanitizedStage1Questions(state.questions), auth.team.teamCode)
-        : getSanitizedStage1Questions(state.questions),
-      draftAnswers: auth.team.stage1Draft || {},
+      questions: getSanitizedStage1QuestionsForTeam(state.questions, auth.team.teamCode, {
+        shuffleQuestions,
+        shuffleOptions,
+      }),
+      draftAnswers: mapStage1AnswersToDisplayed(
+        auth.team.stage1Draft || {},
+        state.questions,
+        auth.team.teamCode,
+        shuffleOptions
+      ),
       stageStartedAtMs: auth.team.stage1StartedAtMs,
       durationSec: state.eventConfig.stage1DurationSec,
       serverNowMs: Date.now(),
@@ -875,15 +1126,31 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       return;
     }
 
+    const shuffleOptions = Boolean(state.eventConfig.shuffleOptions ?? true);
+    const originalIncoming = mapStage1AnswersToOriginal(
+      validated.answers,
+      state.questions,
+      auth.team.teamCode,
+      shuffleOptions
+    );
+
     const nextDraft: Record<string, number> = {
       ...(auth.team.stage1Draft || {}),
-      ...validated.answers,
+      ...originalIncoming,
     };
 
     auth.team.stage1Draft = nextDraft;
     schedulePersistState();
     broadcastTeamState(auth.team.teamCode);
-    res.json({ ok: true, draftAnswers: nextDraft });
+    res.json({
+      ok: true,
+      draftAnswers: mapStage1AnswersToDisplayed(
+        nextDraft,
+        state.questions,
+        auth.team.teamCode,
+        shuffleOptions
+      ),
+    });
   });
 
   app.post('/api/stages/1/submit', (req, res) => {
@@ -893,7 +1160,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     const team = auth.team;
     if (team.stage1SubmittedAtMs) {
-      res.json({ ok: true, alreadySubmitted: true, team });
+      res.json({ ok: true, alreadySubmitted: true, team: sanitizeTeamForParticipant(team) });
       return;
     }
 
@@ -905,7 +1172,12 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         res.status(400).json({ error: validated.error });
         return;
       }
-      submittedAnswers = validated.answers;
+      submittedAnswers = mapStage1AnswersToOriginal(
+        validated.answers,
+        state.questions,
+        team.teamCode,
+        Boolean(state.eventConfig.shuffleOptions ?? true)
+      );
     }
 
     const mergedAnswers: Record<string, number> = {
@@ -915,8 +1187,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     sealStage1ForTeam(team, mergedAnswers, Date.now());
     persistState();
-    broadcastAll();
-    res.json({ ok: true, team });
+    broadcastTeamState(team.teamCode);
+    broadcastAdminState();
+    res.json({ ok: true, team: sanitizeTeamForParticipant(team) });
   });
 
   app.get('/api/stages/2/challenges', (req, res) => {
@@ -927,10 +1200,15 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (!auth.team.stage2StartedAtMs) {
       auth.team.stage2StartedAtMs = state.eventConfig.stage2StartedAtMs || Date.now();
       persistState();
-      broadcastAll();
+      broadcastTeamState(auth.team.teamCode);
+      broadcastAdminState();
     }
     res.json({
-      challenges: getSanitizedStage2Challenges(state.challenges),
+      challenges: getSanitizedStage2ChallengesForTeam(
+        state.challenges,
+        auth.team.teamCode,
+        Boolean(state.eventConfig.shuffleChallenges ?? true)
+      ),
       draftCode: auth.team.stage2Draft || {},
       stageStartedAtMs: auth.team.stage2StartedAtMs,
       durationSec: state.eventConfig.stage2DurationSec,
@@ -1022,7 +1300,15 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     const team = auth.team;
     if (team.stage2SubmittedAtMs) {
-      res.json({ ok: true, alreadySubmitted: true, team });
+      res.json({ ok: true, alreadySubmitted: true, team: sanitizeTeamForParticipant(team) });
+      return;
+    }
+    if (stage2Grading.has(team.teamCode)) {
+      res.status(202).json({
+        ok: true,
+        grading: true,
+        team: sanitizeTeamForParticipant(team),
+      });
       return;
     }
 
@@ -1044,8 +1330,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     await sealStage2ForTeam(team, mergedCode, Date.now());
     persistState();
-    broadcastAll();
-    res.json({ ok: true, team });
+    broadcastTeamState(team.teamCode);
+    broadcastAdminState();
+    res.json({ ok: true, team: sanitizeTeamForParticipant(team) });
     } catch (err) {
       next(err);
     }
@@ -1169,6 +1456,21 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     res.json({ ok: true, team });
   });
 
+  app.post('/api/admin/teams/:teamCode/reset-pin', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const team = state.teams[req.params.teamCode];
+    if (!team) {
+      res.status(404).json({ error: 'Squad not found.' });
+      return;
+    }
+    team.joinPin = generateJoinPin();
+    persistState();
+    broadcastTeamState(team.teamCode);
+    broadcastAdminState();
+    res.json({ ok: true, joinPin: team.joinPin, team });
+  });
+
   app.post('/api/admin/teams/:teamCode/qualification', (req, res) => {
     const admin = requireAdmin(req, res);
     if (!admin) return;
@@ -1187,12 +1489,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       return;
     }
 
+    const maxStrikes = getMaxStrikes();
     team.qualificationStatus = body.qualificationStatus;
     if (body.qualificationStatus === 'DISQUALIFIED') {
       team.disqualificationReason = body.reason?.trim() || 'Disqualified by Admin.';
     } else {
       team.disqualificationReason = null;
-      if (body.qualificationStatus === 'QUALIFIED' && team.strikeCount >= SCHEMA_LIMITS.maxStrikes) {
+      if (body.qualificationStatus === 'QUALIFIED' && team.strikeCount >= maxStrikes) {
         team.strikeCount = 0;
         team.violations = [];
       }
@@ -1212,6 +1515,15 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   app.post('/api/admin/stage1/start', (req, res) => {
     const admin = requireAdmin(req, res);
     if (!admin) return;
+    const body = (req.body || {}) as { restart?: boolean };
+    if (state.eventConfig.phase === 'stage1' && !body.restart) {
+      res.status(409).json({
+        error: 'Stage 1 is already running. Use Restart Stage 1 to reset timers.',
+      });
+      return;
+    }
+
+    const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
     state.eventConfig.phase = 'stage1';
     state.eventConfig.stage1StartedAtMs = nowMs;
@@ -1221,8 +1533,8 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       if (
         team.accessGranted &&
         team.qualificationStatus !== 'DISQUALIFIED' &&
-        team.strikeCount < SCHEMA_LIMITS.maxStrikes &&
-        !team.stage1StartedAtMs
+        team.strikeCount < maxStrikes &&
+        !team.stage1SubmittedAtMs
       ) {
         team.stage1StartedAtMs = nowMs;
       }
@@ -1243,6 +1555,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         ? Math.round(body.minScore)
         : state.eventConfig.stage1CutoffScore ?? DEFAULT_STAGE1_CUTOFF;
 
+    const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
     state.eventConfig.stage1CutoffScore = minScore;
     state.eventConfig.phase = 'stage1_ended';
@@ -1252,7 +1565,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       if (
         !team.stage1SubmittedAtMs &&
         team.qualificationStatus !== 'DISQUALIFIED' &&
-        team.strikeCount < SCHEMA_LIMITS.maxStrikes &&
+        team.strikeCount < maxStrikes &&
         team.stage1Draft &&
         Object.keys(team.stage1Draft).length > 0
       ) {
@@ -1260,7 +1573,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       }
 
       const stage1Score = team.stage1Score ?? 0;
-      const verdict = evaluateTeamStage1Qualification(team, stage1Score, minScore);
+      const verdict = evaluateTeamStage1Qualification(team, stage1Score, minScore, maxStrikes);
       team.qualificationStatus = verdict.status;
       team.disqualificationReason = verdict.reason;
 
@@ -1279,6 +1592,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   app.post('/api/admin/stage2/start', (req, res) => {
     const admin = requireAdmin(req, res);
     if (!admin) return;
+    if (state.eventConfig.phase !== 'stage1_ended') {
+      res.status(409).json({
+        error: 'Finalize Stage 1 first before starting Stage 2.',
+      });
+      return;
+    }
+
+    const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
     state.eventConfig.phase = 'stage2';
     state.eventConfig.stage2StartedAtMs = nowMs;
@@ -1288,8 +1609,8 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       if (
         team.accessGranted &&
         team.qualificationStatus === 'QUALIFIED' &&
-        team.strikeCount < SCHEMA_LIMITS.maxStrikes &&
-        !team.stage2StartedAtMs
+        team.strikeCount < maxStrikes &&
+        !team.stage2SubmittedAtMs
       ) {
         team.stage2StartedAtMs = nowMs;
       }
@@ -1304,6 +1625,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     try {
     const admin = requireAdmin(req, res);
     if (!admin) return;
+    if (state.eventConfig.phase !== 'stage2') {
+      res.status(409).json({
+        error: 'Stage 2 can only be ended while Stage 2 is active.',
+      });
+      return;
+    }
+
+    const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
     state.eventConfig.phase = 'completed';
     state.eventConfig.updatedAt = new Date(nowMs).toISOString();
@@ -1313,7 +1642,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     for (const team of Object.values(state.teams)) {
       if (
         team.qualificationStatus === 'QUALIFIED' &&
-        team.strikeCount < SCHEMA_LIMITS.maxStrikes &&
+        team.strikeCount < maxStrikes &&
         team.stage1SubmittedAtMs &&
         !team.stage2SubmittedAtMs &&
         team.stage2Draft &&
@@ -1346,11 +1675,146 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (body.phase === 'waiting') {
       state.eventConfig.stage1StartedAtMs = null;
       state.eventConfig.stage2StartedAtMs = null;
+      for (const team of Object.values(state.teams)) {
+        if (!team.stage1SubmittedAtMs) team.stage1StartedAtMs = null;
+        if (!team.stage2SubmittedAtMs) team.stage2StartedAtMs = null;
+      }
     }
     state.eventConfig.updatedAt = new Date(nowMs).toISOString();
     persistState();
     broadcastAll();
     res.json({ ok: true, eventConfig: state.eventConfig });
+  });
+
+  app.post('/api/admin/timer/extend', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const body = (req.body || {}) as { stage?: number; addMinutes?: number };
+    const stage: 1 | 2 = body.stage === 2 ? 2 : 1;
+    const addMinutes = clampInt(body.addMinutes, 1, 60, 5);
+    const addSec = addMinutes * 60;
+    if (stage === 1) {
+      state.eventConfig.stage1DurationSec = Math.min(
+        600 * 60,
+        (state.eventConfig.stage1DurationSec || 1800) + addSec
+      );
+    } else {
+      state.eventConfig.stage2DurationSec = Math.min(
+        600 * 60,
+        (state.eventConfig.stage2DurationSec || 2700) + addSec
+      );
+    }
+    state.eventConfig.updatedAt = new Date().toISOString();
+    persistState();
+    broadcastAll();
+    res.json({ ok: true, eventConfig: state.eventConfig });
+  });
+
+  app.post('/api/admin/regrade', async (req, res, next) => {
+    try {
+      const admin = requireAdmin(req, res);
+      if (!admin) return;
+      const body = (req.body || {}) as { stage?: number };
+      if (body.stage !== 1 && body.stage !== 2) {
+        res.status(400).json({ error: 'Specify stage: 1 or 2 to regrade.' });
+        return;
+      }
+
+      let regradedCount = 0;
+      const totalCasesDefault = countStage2Cases(state.challenges);
+
+      if (body.stage === 1) {
+        for (const team of Object.values(state.teams)) {
+          if (!team.stage1SubmittedAtMs) continue;
+          const existing = state.results[team.teamCode];
+          const startMs = team.stage1StartedAtMs || state.eventConfig.stage1StartedAtMs || team.stage1SubmittedAtMs;
+          const elapsedMs = existing?.stage1ElapsedMs ?? Math.max(0, team.stage1SubmittedAtMs - startMs);
+          const { score, correctCount } = gradeStage1(
+            team.stage1Draft || {},
+            elapsedMs,
+            state.eventConfig.stage1DurationSec,
+            state.questions,
+            state.eventConfig.stage1SpeedBonus ?? 150
+          );
+          const proof = signStageScore(1, team.teamCode, score, elapsedMs, HMAC_SECRET);
+          team.stage1Score = score;
+
+          const stage2Part = existing?.stage2SubmittedAtMs
+            ? {
+                score: existing.stage2Score,
+                passedCount: existing.stage2PassedCount,
+                totalCases: existing.stage2TotalCases,
+                elapsedMs: existing.stage2ElapsedMs,
+                submittedAtMs: existing.stage2SubmittedAtMs,
+                proof: existing.stage2Proof,
+              }
+            : undefined;
+
+          state.results[team.teamCode] = buildStageResultRecord(
+            team,
+            {
+              score,
+              correctCount,
+              elapsedMs,
+              submittedAtMs: team.stage1SubmittedAtMs,
+              proof,
+            },
+            stage2Part,
+            totalCasesDefault
+          );
+          regradedCount += 1;
+        }
+      } else {
+        for (const team of Object.values(state.teams)) {
+          if (!team.stage2SubmittedAtMs) continue;
+          const existing = state.results[team.teamCode];
+          const startMs = team.stage2StartedAtMs || state.eventConfig.stage2StartedAtMs || team.stage2SubmittedAtMs;
+          const elapsedMs = existing?.stage2ElapsedMs ?? Math.max(0, team.stage2SubmittedAtMs - startMs);
+          const graded = await gradeStage2(
+            team.stage2Draft || {},
+            elapsedMs,
+            state.eventConfig.stage2DurationSec,
+            state.challenges,
+            state.eventConfig.stage2SpeedBonus ?? 200
+          );
+          const proof = signStageScore(2, team.teamCode, graded.score, elapsedMs, HMAC_SECRET);
+          team.stage2Score = graded.score;
+
+          const s1Score = team.stage1Score ?? existing?.stage1Score ?? 0;
+          const s1Elapsed = existing?.stage1ElapsedMs ?? 0;
+          const s1Correct = existing?.stage1CorrectCount ?? 0;
+          const s1Submitted = existing?.stage1SubmittedAtMs ?? team.stage1SubmittedAtMs ?? team.stage2SubmittedAtMs;
+          const s1Proof = existing?.stage1Proof || signStageScore(1, team.teamCode, s1Score, s1Elapsed, HMAC_SECRET);
+
+          state.results[team.teamCode] = buildStageResultRecord(
+            team,
+            {
+              score: s1Score,
+              correctCount: s1Correct,
+              elapsedMs: s1Elapsed,
+              submittedAtMs: s1Submitted,
+              proof: s1Proof,
+            },
+            {
+              score: graded.score,
+              passedCount: graded.passedCount,
+              totalCases: graded.totalCases,
+              elapsedMs,
+              submittedAtMs: team.stage2SubmittedAtMs,
+              proof,
+            },
+            totalCasesDefault
+          );
+          regradedCount += 1;
+        }
+      }
+
+      persistState();
+      broadcastAll();
+      res.json({ ok: true, stage: body.stage, regradedCount });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/admin/branding', (req, res) => {
@@ -1428,6 +1892,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         points: clampInt(raw.points, 0, 10_000, 50),
         negativePoints: clampInt(raw.negativePoints, 0, 10_000, 0),
         explanation: str(raw.explanation, 2000),
+        lockOptions: raw.lockOptions === undefined ? Boolean(existing?.lockOptions) : Boolean(raw.lockOptions),
         isActive: raw.isActive === undefined ? (existing?.isActive ?? true) : Boolean(raw.isActive),
       },
     };
@@ -1587,6 +2052,53 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     res.json({ ok: true, added: added.length });
   });
 
+  app.post('/api/admin/questions/import-pdf', (req, res, next) => {
+    if (!requireAdmin(req, res)) return;
+    const locked = bankLockedReason('question');
+    if (locked) {
+      res.status(409).json({ error: locked });
+      return;
+    }
+    pdfUpload.single('file')(req, res, async (uploadErr) => {
+      try {
+        if (uploadErr) {
+          if (uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE') {
+            res.status(413).json({ error: 'PDF file exceeds the 15 MB upload limit.' });
+            return;
+          }
+          res.status(400).json({ error: uploadErr instanceof Error ? uploadErr.message : 'PDF upload failed.' });
+          return;
+        }
+        const file = req.file;
+        if (!file || !file.buffer || file.buffer.length === 0) {
+          res.status(400).json({ error: 'Select a PDF file to upload (field name: file).' });
+          return;
+        }
+        const mime = String(file.mimetype || '').toLowerCase();
+        const isPdfMime =
+          mime === 'application/pdf' ||
+          mime === 'application/x-pdf' ||
+          (mime === 'application/octet-stream' && String(file.originalname || '').toLowerCase().endsWith('.pdf'));
+        if (!isPdfMime) {
+          res.status(400).json({ error: 'Only PDF files (.pdf / application/pdf) are allowed.' });
+          return;
+        }
+        const preview = await extractQuestionsFromPdfBuffer(
+          file.buffer,
+          state.questions,
+          options.pdfExtractOptions
+        );
+        res.json(preview);
+      } catch (err) {
+        if (err instanceof PdfImportError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        next(err);
+      }
+    });
+  });
+
   // ---- Admin: programs (Stage 2) ----
   app.post('/api/admin/challenges', (req, res) => {
     if (!requireAdmin(req, res)) return;
@@ -1668,6 +2180,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if ('stage1CutoffScore' in body) cfg.stage1CutoffScore = clampInt(body.stage1CutoffScore, -100_000, 1_000_000, 100);
     if ('maxTeams' in body) cfg.maxTeams = clampInt(body.maxTeams, 0, 10_000, 0);
     if ('shuffleQuestions' in body) cfg.shuffleQuestions = Boolean(body.shuffleQuestions);
+    if ('shuffleOptions' in body) cfg.shuffleOptions = Boolean(body.shuffleOptions);
+    if ('shuffleChallenges' in body) cfg.shuffleChallenges = Boolean(body.shuffleChallenges);
+    if ('maxStrikes' in body) cfg.maxStrikes = clampInt(body.maxStrikes, 1, 20, SCHEMA_LIMITS.maxStrikes);
     if ('stage1SpeedBonus' in body) cfg.stage1SpeedBonus = clampInt(body.stage1SpeedBonus, 0, 100_000, 150);
     if ('stage2SpeedBonus' in body) cfg.stage2SpeedBonus = clampInt(body.stage2SpeedBonus, 0, 100_000, 200);
     if ('accessCode' in body) {
@@ -1682,6 +2197,99 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     persistState();
     broadcastAll();
     res.json({ ok: true, eventConfig: cfg });
+  });
+
+  app.get('/api/admin/results/details', async (req, res, next) => {
+    try {
+      if (!requireAdmin(req, res)) return;
+      const includeStage2Cases = req.query.stage2 === '1';
+      const questions = activeQuestions(state.questions);
+      const teams = Object.values(state.teams).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      const submittedS1Teams = teams.filter((t) => Boolean(t.stage1SubmittedAtMs));
+
+      const questionStats: QuestionAccuracyStat[] = questions.map((q) => {
+        const optionCounts = Array.from({ length: q.options.length }, () => 0);
+        let answeredCount = 0;
+        let correctCount = 0;
+        for (const t of submittedS1Teams) {
+          const picked = t.stage1Draft?.[q.id];
+          if (typeof picked === 'number' && picked >= 0 && picked < q.options.length) {
+            answeredCount += 1;
+            optionCounts[picked] += 1;
+            if (picked === q.correctIndex) correctCount += 1;
+          }
+        }
+        return {
+          questionId: q.id,
+          position: q.position,
+          category: q.category,
+          prompt: q.prompt,
+          options: q.options,
+          correctIndex: q.correctIndex,
+          answeredCount,
+          correctCount,
+          accuracyPct: answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0,
+          optionCounts,
+        };
+      });
+
+      const stage1Matrix = teams.map((t) => {
+        const answers: Record<string, number | null> = {};
+        for (const q of questions) {
+          const val = t.stage1Draft?.[q.id];
+          answers[q.id] = typeof val === 'number' ? val : null;
+        }
+        return {
+          teamCode: t.teamCode,
+          teamName: t.teamName,
+          answers,
+        };
+      });
+
+      const stage2PerTest: AdminResultsDetailsResponse['stage2PerTest'] = [];
+      if (includeStage2Cases) {
+        const challenges = activeChallenges(state.challenges);
+        const s2Teams = teams.filter((t) => Boolean(t.stage2SubmittedAtMs));
+        for (const t of s2Teams) {
+          const codeMap = t.stage2Draft || {};
+          const startMs = t.stage2StartedAtMs || state.eventConfig.stage2StartedAtMs || t.stage2SubmittedAtMs!;
+          const elapsedMs = Math.max(0, (t.stage2SubmittedAtMs || 0) - startMs);
+          const graded = await gradeStage2(
+            codeMap,
+            elapsedMs,
+            state.eventConfig.stage2DurationSec,
+            state.challenges,
+            state.eventConfig.stage2SpeedBonus ?? 200
+          );
+          for (const ch of challenges) {
+            const out = graded.perChallenge[ch.id];
+            if (!out) continue;
+            for (const cRes of out.results) {
+              stage2PerTest.push({
+                teamCode: t.teamCode,
+                teamName: t.teamName,
+                challengeId: ch.id,
+                challengeTitle: ch.title,
+                caseName: cRes.name,
+                passed: cRes.passed,
+                expected: cRes.expected,
+                actual: cRes.actual,
+                error: cRes.error,
+              });
+            }
+          }
+        }
+      }
+
+      const payload: AdminResultsDetailsResponse = {
+        questionStats,
+        stage1Matrix,
+        stage2PerTest,
+      };
+      res.json(payload);
+    } catch (err) {
+      next(err);
+    }
   });
 
   // ---- Admin: participant drill-down, removal, reset ----
@@ -1793,7 +2401,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
   app.get('/api/admin/storage', (req, res) => {
     if (!requireAdmin(req, res)) return;
-    res.json({ storage: store.kind });
+    res.json({ storage: store.kind, dbStatus: store.getStatus(), multiInstanceConflict });
   });
 
   app.post('/api/admin/verify-leaderboard', (req, res) => {
@@ -1820,5 +2428,20 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     });
   });
 
-  return { app, ready, store };
+  const close = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (adminBroadcastTimer) {
+      clearTimeout(adminBroadcastTimer);
+      adminBroadcastTimer = null;
+    }
+    for (const c of participantStreams) c.res.end();
+    participantStreams.clear();
+    for (const r of adminStreams) r.end();
+    adminStreams.clear();
+  };
+
+  return { app, ready, store, close };
 }
