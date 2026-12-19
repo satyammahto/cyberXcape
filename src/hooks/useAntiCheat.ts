@@ -16,6 +16,37 @@ interface UseAntiCheatOptions {
   onTeamUpdated: (team: TeamDoc) => void;
 }
 
+export const TAB_HIDDEN_GRACE_MS = 2000;
+export const WINDOW_BLUR_GRACE_MS = 3000;
+
+export function hasExceededGrace(
+  startedAtMs: number | null,
+  nowMs: number,
+  graceMs: number
+): boolean {
+  return startedAtMs !== null && nowMs - startedAtMs >= graceMs;
+}
+
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+};
+
+function isFullscreenActive(): boolean {
+  if (typeof document === 'undefined') return false;
+  const doc = document as FullscreenDocument;
+  return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+}
+
+function isViewportFullscreen(): boolean {
+  if (typeof window === 'undefined' || !window.screen) return false;
+  return (
+    window.screen.height > 0 &&
+    window.screen.width > 0 &&
+    window.innerHeight >= window.screen.height - 8 &&
+    window.innerWidth >= window.screen.width - 8
+  );
+}
+
 function isInternalCodeTarget(target: EventTarget | null): HTMLTextAreaElement | null {
   if (!(target instanceof HTMLTextAreaElement)) return null;
   if (target.dataset.allowInternalCopy === 'true') return target;
@@ -32,14 +63,18 @@ export function useAntiCheat({
 }: UseAntiCheatOptions) {
   const [activeWarning, setActiveWarning] = useState<AntiCheatWarning | null>(null);
   const [needsFullscreenReturn, setNeedsFullscreenReturn] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
-    typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
-  );
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => isFullscreenActive());
 
   const lastStrikeAtRef = useRef<number>(0);
+  const lastFsStrikeAtRef = useRef<number>(0);
   const hiddenTimerRef = useRef<number | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
+  const hiddenStruckRef = useRef<boolean>(false);
   const blurTimerRef = useRef<number | null>(null);
-  const enteredFullscreenRef = useRef<boolean>(false);
+  const blurAtRef = useRef<number | null>(null);
+  const blurStruckRef = useRef<boolean>(false);
+  const escapeFsTimerRef = useRef<number | null>(null);
+  const enteredFullscreenRef = useRef<boolean>(isFullscreenActive());
   const inFlightRef = useRef<boolean>(false);
   const internalClipboardRef = useRef<string | null>(null);
   const strikeCountRef = useRef<number>(initialStrikeCount);
@@ -52,8 +87,19 @@ export function useAntiCheat({
 
   const requestFullscreen = useCallback(async () => {
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
+      const root = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (!isFullscreenActive()) {
+        if (root.requestFullscreen) {
+          await root.requestFullscreen();
+        } else if (root.webkitRequestFullscreen) {
+          await root.webkitRequestFullscreen();
+        }
+      }
+      if (isFullscreenActive()) {
+        enteredFullscreenRef.current = true;
+        setIsFullscreen(true);
       }
       setNeedsFullscreenReturn(false);
     } catch {
@@ -81,7 +127,10 @@ export function useAntiCheat({
           body: JSON.stringify({ stage, reason }),
         });
         const data = await res.json();
-        if (!res.ok) return;
+        if (!res.ok) {
+          lastStrikeAtRef.current = 0;
+          return;
+        }
 
         if (data.team) {
           onTeamUpdatedRef.current(data.team);
@@ -97,7 +146,8 @@ export function useAntiCheat({
           });
         }
       } catch {
-        // Ignore network transient failure during strike post
+        // Allow retry on next violation if network request failed
+        lastStrikeAtRef.current = 0;
       } finally {
         inFlightRef.current = false;
       }
@@ -109,7 +159,16 @@ export function useAntiCheat({
     if (!enabled) {
       setActiveWarning(null);
       setNeedsFullscreenReturn(false);
+      hiddenAtRef.current = null;
+      hiddenStruckRef.current = false;
+      blurAtRef.current = null;
+      blurStruckRef.current = false;
       return;
+    }
+
+    if (isFullscreenActive()) {
+      enteredFullscreenRef.current = true;
+      setIsFullscreen(true);
     }
 
     const clearHiddenTimer = () => {
@@ -126,44 +185,125 @@ export function useAntiCheat({
       }
     };
 
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        clearBlurTimer();
-        clearHiddenTimer();
-        hiddenTimerRef.current = window.setTimeout(() => {
-          hiddenTimerRef.current = null;
-          if (document.hidden) {
-            void recordViolation('Tab hidden for more than 2 seconds');
-          }
-        }, 2000);
-      } else {
-        clearHiddenTimer();
+    const clearEscapeFsTimer = () => {
+      if (escapeFsTimerRef.current !== null) {
+        window.clearTimeout(escapeFsTimerRef.current);
+        escapeFsTimerRef.current = null;
       }
     };
 
+    const strikeFullscreenExit = () => {
+      const now = Date.now();
+      if (now - lastFsStrikeAtRef.current < 500) return;
+      lastFsStrikeAtRef.current = now;
+      setNeedsFullscreenReturn(true);
+      void recordViolation('Exited fullscreen mode');
+    };
+
+    const checkPendingReturnViolations = () => {
+      const now = Date.now();
+      if (
+        !hiddenStruckRef.current &&
+        hasExceededGrace(hiddenAtRef.current, now, TAB_HIDDEN_GRACE_MS)
+      ) {
+        hiddenStruckRef.current = true;
+        hiddenAtRef.current = null;
+        void recordViolation('Tab hidden for more than 2 seconds');
+        return;
+      }
+      if (
+        !blurStruckRef.current &&
+        hasExceededGrace(blurAtRef.current, now, WINDOW_BLUR_GRACE_MS)
+      ) {
+        blurStruckRef.current = true;
+        blurAtRef.current = null;
+        void recordViolation('Window focus lost for more than 3 seconds');
+      }
+    };
+
+    const startHiddenTracking = () => {
+      clearBlurTimer();
+      blurAtRef.current = null;
+      blurStruckRef.current = false;
+      if (hiddenAtRef.current !== null) return;
+
+      hiddenAtRef.current = Date.now();
+      hiddenStruckRef.current = false;
+      clearHiddenTimer();
+      hiddenTimerRef.current = window.setTimeout(() => {
+        hiddenTimerRef.current = null;
+        if (document.hidden && !hiddenStruckRef.current) {
+          hiddenStruckRef.current = true;
+          hiddenAtRef.current = null;
+          void recordViolation('Tab hidden for more than 2 seconds');
+        }
+      }, TAB_HIDDEN_GRACE_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        startHiddenTracking();
+      } else {
+        clearHiddenTimer();
+        checkPendingReturnViolations();
+        hiddenAtRef.current = null;
+        hiddenStruckRef.current = false;
+      }
+    };
+
+    const handlePageHide = () => {
+      if (hiddenAtRef.current === null) {
+        hiddenAtRef.current = Date.now();
+        hiddenStruckRef.current = false;
+      }
+    };
+
+    const handlePageShow = () => {
+      clearHiddenTimer();
+      checkPendingReturnViolations();
+      hiddenAtRef.current = null;
+      hiddenStruckRef.current = false;
+    };
+
     const handleWindowBlur = () => {
+      if (document.hidden) return;
+      if (blurAtRef.current !== null) return;
+      blurAtRef.current = Date.now();
+      blurStruckRef.current = false;
       clearBlurTimer();
       blurTimerRef.current = window.setTimeout(() => {
         blurTimerRef.current = null;
-        if (!document.hidden && !document.hasFocus()) {
+        if (!document.hidden && !document.hasFocus() && !blurStruckRef.current) {
+          blurStruckRef.current = true;
+          blurAtRef.current = null;
           void recordViolation('Window focus lost for more than 3 seconds');
         }
-      }, 3000);
+      }, WINDOW_BLUR_GRACE_MS);
     };
 
     const handleWindowFocus = () => {
       clearBlurTimer();
+      if (!document.hidden) {
+        clearHiddenTimer();
+      }
+      checkPendingReturnViolations();
+      blurAtRef.current = null;
+      blurStruckRef.current = false;
+      if (!document.hidden) {
+        hiddenAtRef.current = null;
+        hiddenStruckRef.current = false;
+      }
     };
 
     const handleFullscreenChange = () => {
-      const fsActive = Boolean(document.fullscreenElement);
+      clearEscapeFsTimer();
+      const fsActive = isFullscreenActive();
       setIsFullscreen(fsActive);
       if (fsActive) {
         enteredFullscreenRef.current = true;
         setNeedsFullscreenReturn(false);
       } else if (enteredFullscreenRef.current) {
-        setNeedsFullscreenReturn(true);
-        void recordViolation('Exited fullscreen mode');
+        strikeFullscreenExit();
       }
     };
 
@@ -202,13 +342,41 @@ export function useAntiCheat({
           (keyLower === 'i' || keyLower === 'j' || keyLower === 'c'))
       ) {
         e.preventDefault();
+        return;
+      }
+
+      // Catch Escape exiting DOM fullscreen (or F11 fullscreen) even if fullscreenchange is delayed/missed
+      if (e.key === 'Escape') {
+        if (isFullscreenActive()) {
+          enteredFullscreenRef.current = true;
+          clearEscapeFsTimer();
+          escapeFsTimerRef.current = window.setTimeout(() => {
+            escapeFsTimerRef.current = null;
+            if (!isFullscreenActive()) {
+              setIsFullscreen(false);
+              strikeFullscreenExit();
+            }
+          }, 150);
+        } else if (isViewportFullscreen()) {
+          const prevHeight = window.innerHeight;
+          clearEscapeFsTimer();
+          escapeFsTimerRef.current = window.setTimeout(() => {
+            escapeFsTimerRef.current = null;
+            if (!isViewportFullscreen() && window.innerHeight < prevHeight - 20) {
+              strikeFullscreenExit();
+            }
+          }, 200);
+        }
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
     document.addEventListener('copy', handleCopyOrCut, true);
     document.addEventListener('cut', handleCopyOrCut, true);
     document.addEventListener('paste', handlePaste, true);
@@ -217,10 +385,14 @@ export function useAntiCheat({
     return () => {
       clearHiddenTimer();
       clearBlurTimer();
+      clearEscapeFsTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       document.removeEventListener('copy', handleCopyOrCut, true);
       document.removeEventListener('cut', handleCopyOrCut, true);
       document.removeEventListener('paste', handlePaste, true);
