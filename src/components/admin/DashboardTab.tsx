@@ -16,8 +16,8 @@ import {
 
 export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail, confirm, serverOffsetMs }) => {
   const { eventConfig: cfg, teams, results, questions } = snap;
-  const [cutoffInput, setCutoffInput] = useState(String(cfg.stage1CutoffScore ?? 100));
-  useEffect(() => setCutoffInput(String(cfg.stage1CutoffScore ?? 100)), [cfg.stage1CutoffScore]);
+  const [topPercentInput, setTopPercentInput] = useState(String(cfg.stage1CutoffPercent ?? 50));
+  useEffect(() => setTopPercentInput(String(cfg.stage1CutoffPercent ?? 50)), [cfg.stage1CutoffPercent]);
 
   // Stage 1 quiz and Stage 2 code MCQs share one question bank, split by `stage`.
   const activeQ = questions.filter((q) => q.isActive && q.stage !== 2);
@@ -95,17 +95,38 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
       key: 'stage1_ended',
       step: '02',
       title: 'End Stage 1 & qualify',
-      desc: 'Seal answers, apply cutoff, publish verdicts',
+      desc: `Seal answers, qualify top ${Math.max(0, Math.min(100, Math.round(Number(topPercentInput) || 0)))}%, publish verdicts`,
       icon: Flag,
       active: cfg.phase === 'stage1_ended',
       onClick: () => {
-        const cutoff = Number(cutoffInput) || 0;
+        const parsed = Number(topPercentInput);
+        const topPercent = Number.isFinite(parsed) ? Math.max(0, Math.min(100, Math.round(parsed))) : 50;
+        const eligibleNow = teams.filter(
+          (t) =>
+            t.accessGranted &&
+            t.qualificationStatus !== 'DISQUALIFIED' &&
+            t.strikeCount < maxStrikes &&
+            (Boolean(t.stage1SubmittedAtMs) || Object.keys(t.stage1Draft || {}).length > 0)
+        ).length;
+        const estQualify = topPercent <= 0 ? 0 : Math.ceil((eligibleNow * topPercent) / 100);
         confirm({
           title: 'End Stage 1?',
-          description: `Open quiz sessions are sealed and graded. Squads with at least ${cutoff} points (and fewer than ${maxStrikes} strikes) are QUALIFIED for Stage 2; the rest are disqualified.`,
+          description: `Open quiz sessions are sealed and graded. The top ${topPercent}% of eligible squads (about ${estQualify} of ${eligibleNow}, ties broken by completion time) are QUALIFIED for Stage 2; the rest, unsubmitted, paused, or struck-out squads are disqualified.`,
           confirmLabel: 'End Stage 1',
           danger: true,
-          onConfirm: () => run('/api/admin/stage1/finalize', { minScore: cutoff }, 'Stage 1 finalized and verdicts published.'),
+          onConfirm: async () => {
+            try {
+              const res = await api<{ topPercent: number; qualifyCount: number; totalEligible: number }>(
+                '/api/admin/stage1/finalize',
+                { method: 'POST', body: { topPercent } }
+              );
+              notify(
+                `Stage 1 finalized: ${res.qualifyCount} of ${res.totalEligible} eligible squads qualified (top ${res.topPercent}%).`
+              );
+            } catch (err) {
+              fail(err);
+            }
+          },
         });
       },
     },
@@ -219,15 +240,17 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
                 </div>
               </div>
             </div>
-            <div className="w-44">
+            <div className="w-48">
               <label htmlFor="cutoff" className="block text-[11px] font-mono uppercase text-[#9FB0A6] mb-1">
-                Stage 1 cutoff (pts)
+                Stage 1 qualify (top %)
               </label>
               <input
                 id="cutoff"
                 type="number"
-                value={cutoffInput}
-                onChange={(e) => setCutoffInput(e.target.value)}
+                min={0}
+                max={100}
+                value={topPercentInput}
+                onChange={(e) => setTopPercentInput(e.target.value)}
                 className={`${inputCls} font-mono`}
               />
             </div>
@@ -356,8 +379,9 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
             <StatCard label="With strikes" value={struck} tone={struck ? 'amber' : 'plain'} />
           </div>
           <div className="text-[11px] font-mono text-[#6B7C72]">
-            Max raw score: Stage 1 {s1Max} pts + speed bonus {cfg.stage1SpeedBonus ?? 150} · Stage 2 {s2Max} pts +
-            speed bonus {cfg.stage2SpeedBonus ?? 200}
+            Max raw score: Stage 1 {s1Max} pts
+            {(cfg.stage1SpeedBonus ?? 0) > 0 ? ` + speed bonus ${cfg.stage1SpeedBonus}` : ''} · Stage 2 {s2Max} pts
+            {(cfg.stage2SpeedBonus ?? 0) > 0 ? ` + speed bonus ${cfg.stage2SpeedBonus}` : ''}
           </div>
         </div>
       </div>

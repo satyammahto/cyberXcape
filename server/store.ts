@@ -53,6 +53,8 @@ export interface StateStore {
   getStatus(): DbStatus;
   /** Optional single-instance heartbeat check (SupabaseStore). */
   checkAndBeatRuntimeLock?(instanceId: string): Promise<RuntimeLockOutcome>;
+  /** Optional lock cleanup on graceful shutdown (prevents false conflicts on restart/redeploy). */
+  releaseRuntimeLock?(instanceId: string): Promise<void>;
 }
 
 export function normalizeSupabaseUrl(rawUrl: string): string {
@@ -313,6 +315,18 @@ export class SupabaseStore implements StateStore {
       const msg = err instanceof Error ? err.message : String(err);
       if (!this.lastError) this.lastError = new Error(msg);
       return { conflict: false, otherInstanceId: null };
+    }
+  }
+
+  async releaseRuntimeLock(instanceId: string): Promise<void> {
+    try {
+      await this.db
+        .from('arena_runtime')
+        .delete()
+        .eq('id', 1)
+        .eq('instance_id', instanceId);
+    } catch {
+      // Best-effort cleanup during shutdown.
     }
   }
 

@@ -16,14 +16,14 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
     accessCode: cfg.accessCode || '',
     stage1DurationMin: String(Math.round(cfg.stage1DurationSec / 60)),
     stage2DurationMin: String(Math.round(cfg.stage2DurationSec / 60)),
-    stage1CutoffScore: String(cfg.stage1CutoffScore ?? 100),
+    stage1CutoffPercent: String(cfg.stage1CutoffPercent ?? 50),
     maxTeams: String(cfg.maxTeams ?? 0),
     shuffleQuestions: cfg.shuffleQuestions !== false,
     shuffleOptions: cfg.shuffleOptions !== false,
     shuffleChallenges: cfg.shuffleChallenges !== false,
     maxStrikes: String(cfg.maxStrikes ?? 3),
-    stage1SpeedBonus: String(cfg.stage1SpeedBonus ?? 150),
-    stage2SpeedBonus: String(cfg.stage2SpeedBonus ?? 200),
+    stage1SpeedBonus: String(cfg.stage1SpeedBonus ?? 0),
+    stage2SpeedBonus: String(cfg.stage2SpeedBonus ?? 0),
   });
   const [form, setForm] = useState(fromCfg);
   const [dirty, setDirty] = useState(false);
@@ -49,7 +49,7 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
           ...form,
           stage1DurationMin: Number(form.stage1DurationMin),
           stage2DurationMin: Number(form.stage2DurationMin),
-          stage1CutoffScore: Number(form.stage1CutoffScore),
+          stage1CutoffPercent: Number(form.stage1CutoffPercent),
           maxTeams: Number(form.maxTeams),
           maxStrikes: Number(form.maxStrikes),
           stage1SpeedBonus: Number(form.stage1SpeedBonus),
@@ -102,8 +102,8 @@ export const SettingsTab: React.FC<AdminTabProps & { onBrandingUpdated: (b: Bran
               <Field label="Duration (minutes)" htmlFor="s-d1">
                 <input id="s-d1" type="number" min={1} value={form.stage1DurationMin} onChange={(e) => set({ stage1DurationMin: e.target.value })} className={inputCls} />
               </Field>
-              <Field label="Qualify cutoff (pts)" htmlFor="s-cut" hint="Score needed for Stage 2">
-                <input id="s-cut" type="number" value={form.stage1CutoffScore} onChange={(e) => set({ stage1CutoffScore: e.target.value })} className={inputCls} />
+              <Field label="Qualify top (%)" htmlFor="s-cut" hint="Top % of eligible squads (default 50)">
+                <input id="s-cut" type="number" min={0} max={100} value={form.stage1CutoffPercent} onChange={(e) => set({ stage1CutoffPercent: e.target.value })} className={inputCls} />
               </Field>
               <Field label="Max speed bonus" htmlFor="s-b1" hint="0 turns it off">
                 <input id="s-b1" type="number" min={0} value={form.stage1SpeedBonus} onChange={(e) => set({ stage1SpeedBonus: e.target.value })} className={inputCls} />

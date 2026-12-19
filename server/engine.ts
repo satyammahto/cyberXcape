@@ -205,14 +205,14 @@ function speedBonus(elapsedMs: number, durationSec: number, maxBonus: number): n
 
 /**
  * Stage 1: +points for a correct answer, -negativePoints for a wrong one,
- * 0 for unanswered, plus a speed bonus (default up to 150) if anything is correct.
+ * 0 for unanswered (plus optional speed bonus if configured; defaults to 0 / raw points only).
  */
 export function gradeStage1(
   answers: Record<string, number>,
   elapsedMs: number,
   durationSec: number,
   bank: McqQuestionDoc[] = DEFAULT_STAGE1_QUESTIONS,
-  maxSpeedBonus: number = 150
+  maxSpeedBonus: number = 0
 ): { score: number; correctCount: number; wrongCount: number } {
   let baseScore = 0;
   let correctCount = 0;
@@ -269,6 +269,108 @@ export function evaluateTeamStage1Qualification(
     };
   }
   return { status: 'QUALIFIED', reason: null };
+}
+
+export interface Stage1QualificationVerdict {
+  status: QualificationStatus;
+  reason: string | null;
+  rank: number | null;
+  totalEligible: number;
+  qualifyCount: number;
+}
+
+export function evaluateStage1TopPercentQualification(
+  teams: TeamDoc[],
+  topPercent: number,
+  maxStrikes: number = SCHEMA_LIMITS.maxStrikes,
+  defaultStage1StartedAtMs?: number | null
+): Map<string, Stage1QualificationVerdict> {
+  const limit = Math.max(1, maxStrikes);
+  const pct = Number.isFinite(topPercent)
+    ? Math.max(0, Math.min(100, Math.round(topPercent)))
+    : 50;
+
+  const eligible: TeamDoc[] = [];
+  const ineligible = new Map<string, { status: QualificationStatus; reason: string | null }>();
+
+  for (const team of teams) {
+    if (team.strikeCount >= limit || team.qualificationStatus === 'DISQUALIFIED') {
+      ineligible.set(team.teamCode, {
+        status: 'DISQUALIFIED',
+        reason:
+          team.disqualificationReason || `Disqualified: Anti-cheat limit reached (${limit} strikes)`,
+      });
+      continue;
+    }
+    if (!team.accessGranted) {
+      ineligible.set(team.teamCode, {
+        status: 'DISQUALIFIED',
+        reason: 'Squad admission was paused before Stage 1 finalization.',
+      });
+      continue;
+    }
+    if (!team.stage1SubmittedAtMs) {
+      ineligible.set(team.teamCode, {
+        status: 'DISQUALIFIED',
+        reason: 'Did not submit Stage 1 before finalization.',
+      });
+      continue;
+    }
+    eligible.push(team);
+  }
+
+  const elapsedFor = (t: TeamDoc): number => {
+    const submitted = t.stage1SubmittedAtMs ?? 0;
+    const started = t.stage1StartedAtMs ?? defaultStage1StartedAtMs ?? submitted;
+    return Math.max(0, submitted - started);
+  };
+
+  eligible.sort((a, b) => {
+    const scoreDiff = (b.stage1Score ?? 0) - (a.stage1Score ?? 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const elapsedDiff = elapsedFor(a) - elapsedFor(b);
+    if (elapsedDiff !== 0) return elapsedDiff;
+    const submittedDiff = (a.stage1SubmittedAtMs ?? 0) - (b.stage1SubmittedAtMs ?? 0);
+    if (submittedDiff !== 0) return submittedDiff;
+    return a.teamCode.localeCompare(b.teamCode);
+  });
+
+  const totalEligible = eligible.length;
+  const qualifyCount = pct <= 0 ? 0 : Math.ceil((totalEligible * pct) / 100);
+  const verdicts = new Map<string, Stage1QualificationVerdict>();
+
+  for (const [code, v] of ineligible) {
+    verdicts.set(code, {
+      status: v.status,
+      reason: v.reason,
+      rank: null,
+      totalEligible,
+      qualifyCount,
+    });
+  }
+
+  eligible.forEach((team, idx) => {
+    const rank = idx + 1;
+    if (idx < qualifyCount) {
+      verdicts.set(team.teamCode, {
+        status: 'QUALIFIED',
+        reason: null,
+        rank,
+        totalEligible,
+        qualifyCount,
+      });
+    } else {
+      verdicts.set(team.teamCode, {
+        status: 'DISQUALIFIED',
+        reason: `Ranked #${rank} of ${totalEligible} in Stage 1 (outside top ${pct}%, ${qualifyCount} qualified).`,
+        rank,
+        totalEligible,
+        qualifyCount,
+      });
+    }
+  });
+
+  return verdicts;
 }
 
 export function applyAntiCheatStrike(
@@ -368,7 +470,7 @@ export async function gradeStage2(
   elapsedMs: number,
   durationSec: number,
   bank: ChallengeDoc[] = DEFAULT_STAGE2_CHALLENGES,
-  maxSpeedBonus: number = 200
+  maxSpeedBonus: number = 0
 ): Promise<{
   score: number;
   passedCount: number;

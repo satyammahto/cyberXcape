@@ -5,6 +5,7 @@ import {
   type ParticipantTokenPayload,
   applyAntiCheatStrike,
   createSlidingWindowRateLimiter,
+  evaluateStage1TopPercentQualification,
   evaluateTeamStage1Qualification,
   gradeStage1,
   gradeStage2,
@@ -70,17 +71,20 @@ test('HMAC tokens round-trip and reject tampering or wrong kind', () => {
   assert.equal(verifyHmacToken<AdminTokenPayload>(`${adminToken}tamper`, TEST_SECRET, 'admin', now + 1000), null);
 });
 
-test('Stage 1 grading calculates accuracy and speed bonus', () => {
+test('Stage 1 grading defaults to raw points only and supports explicit speed bonus', () => {
   const allCorrect: Record<string, number> = {};
   for (const q of STAGE1_QUESTIONS) {
     allCorrect[q.id] = q.correctIndex;
   }
-  const fastResult = gradeStage1(allCorrect, 60_000, 1800);
-  const slowResult = gradeStage1(allCorrect, 1_740_000, 1800);
+  const rawFast = gradeStage1(allCorrect, 60_000, 1800);
+  const rawSlow = gradeStage1(allCorrect, 1_740_000, 1800);
+  assert.equal(rawFast.correctCount, 20);
+  assert.equal(rawFast.score, 20);
+  assert.equal(rawSlow.score, 20);
 
-  assert.equal(fastResult.correctCount, 20);
-  assert.equal(slowResult.correctCount, 20);
-  assert.ok(fastResult.score > slowResult.score);
+  const bonusFast = gradeStage1(allCorrect, 60_000, 1800, STAGE1_QUESTIONS, 150);
+  const bonusSlow = gradeStage1(allCorrect, 1_740_000, 1800, STAGE1_QUESTIONS, 150);
+  assert.ok(bonusFast.score > bonusSlow.score);
 
   const zeroResult = gradeStage1({}, 10_000, 1800);
   assert.equal(zeroResult.correctCount, 0);
@@ -108,6 +112,50 @@ test('Stage 1 qualification evaluation enforces score cutoff, submission, and 3-
     100
   );
   assert.equal(cheaterHighScore.status, 'DISQUALIFIED');
+});
+
+test('Stage 1 top-percent qualification ranks eligible squads with speed tie-break and excludes DQ/unsubmitted/paused', () => {
+  const baseStart = 1_000_000;
+  const teams = [
+    makeTeam({ teamCode: 'T1', stage1Score: 15, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 60_000 }),
+    makeTeam({ teamCode: 'T2', stage1Score: 10, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 30_000 }), // faster tie-break
+    makeTeam({ teamCode: 'T3', stage1Score: 10, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 90_000 }), // slower tie-break
+    makeTeam({ teamCode: 'T4', stage1Score: 5, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 20_000 }),
+    makeTeam({ teamCode: 'T_DQ', stage1Score: 20, strikeCount: 3, qualificationStatus: 'DISQUALIFIED', stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 10_000 }),
+    makeTeam({ teamCode: 'T_NOSUB', stage1Score: 0, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: null }),
+    makeTeam({ teamCode: 'T_PAUSED', stage1Score: 18, accessGranted: false, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 10_000 }),
+  ];
+
+  // Top 50% of 4 eligible -> 2 qualify (T1, T2)
+  const v50 = evaluateStage1TopPercentQualification(teams, 50, 3, baseStart);
+  assert.equal(v50.get('T1')?.status, 'QUALIFIED');
+  assert.equal(v50.get('T1')?.rank, 1);
+  assert.equal(v50.get('T2')?.status, 'QUALIFIED');
+  assert.equal(v50.get('T2')?.rank, 2);
+  assert.equal(v50.get('T3')?.status, 'DISQUALIFIED');
+  assert.match(v50.get('T3')?.reason || '', /Ranked #3 of 4.*top 50%/i);
+  assert.equal(v50.get('T4')?.status, 'DISQUALIFIED');
+  assert.equal(v50.get('T_DQ')?.status, 'DISQUALIFIED');
+  assert.equal(v50.get('T_NOSUB')?.status, 'DISQUALIFIED');
+  assert.equal(v50.get('T_PAUSED')?.status, 'DISQUALIFIED');
+
+  // Odd count: 3 eligible at 50% -> ceil(1.5) = 2 qualify
+  const vOdd = evaluateStage1TopPercentQualification(teams.slice(0, 3), 50, 3, baseStart);
+  assert.equal(vOdd.get('T1')?.status, 'QUALIFIED');
+  assert.equal(vOdd.get('T2')?.status, 'QUALIFIED');
+  assert.equal(vOdd.get('T3')?.status, 'DISQUALIFIED');
+  assert.equal(vOdd.get('T3')?.qualifyCount, 2);
+
+  // Single eligible at 50% -> ceil(0.5) = 1 qualifies
+  const vOne = evaluateStage1TopPercentQualification([teams[3]], 50, 3, baseStart);
+  assert.equal(vOne.get('T4')?.status, 'QUALIFIED');
+  assert.equal(vOne.get('T4')?.qualifyCount, 1);
+
+  // 0% qualifies none, 100% qualifies all eligible
+  const v0 = evaluateStage1TopPercentQualification(teams.slice(0, 4), 0, 3, baseStart);
+  assert.equal([...v0.values()].filter((x) => x.status === 'QUALIFIED').length, 0);
+  const v100 = evaluateStage1TopPercentQualification(teams.slice(0, 4), 100, 3, baseStart);
+  assert.equal([...v100.values()].filter((x) => x.status === 'QUALIFIED').length, 4);
 });
 
 test('Anti-cheat strike engine increments strikes and disqualifies on 3rd strike', () => {
@@ -193,7 +241,7 @@ test('Stage 2 full grading and HMAC score verification work end to end', async (
 
   const graded = await gradeStage2(solutions, 120_000, 2700);
   assert.equal(graded.passedCount, graded.totalCases);
-  assert.ok(graded.score > 800);
+  assert.equal(graded.score, 800);
 
   const proof = signStageScore(2, 'ALPHA1', graded.score, 120_000, TEST_SECRET);
   assert.equal(verifyStageScore(2, 'ALPHA1', graded.score, 120_000, proof, TEST_SECRET), true);
@@ -472,4 +520,45 @@ test('SupabaseStore gracefully strips missing schema columns so remaining column
   assert.ok(writtenTables.some((w) => w.table === 'arena_settings' && !w.cols.includes('max_strikes')));
   assert.ok(writtenTables.some((w) => w.table === 'arena_teams' && !w.cols.includes('join_pin')));
 });
+
+test('All default Stage 1 questions are worth 1 point', () => {
+  assert.equal(STAGE1_QUESTIONS.length, 20);
+  for (const q of STAGE1_QUESTIONS) {
+    assert.equal(q.points, 1, `Expected ${q.id} to be worth 1 point, got ${q.points}`);
+  }
+});
+
+test('SupabaseStore.releaseRuntimeLock deletes only matching instance_id row', async () => {
+  const filters: Array<[string, unknown]> = [];
+  let deleted = false;
+  const mockClient = {
+    from(table: string) {
+      assert.equal(table, 'arena_runtime');
+      return {
+        delete() {
+          deleted = true;
+          const chain = {
+            eq(col: string, val: unknown) {
+              filters.push([col, val]);
+              return chain;
+            },
+          };
+          return chain;
+        },
+      };
+    },
+  };
+  const store = new SupabaseStore(
+    'https://example.supabase.co',
+    'service-key',
+    mockClient as unknown as ConstructorParameters<typeof SupabaseStore>[2]
+  );
+  await store.releaseRuntimeLock('abc123def456');
+  assert.equal(deleted, true);
+  assert.deepEqual(filters, [
+    ['id', 1],
+    ['instance_id', 'abc123def456'],
+  ]);
+});
+
 

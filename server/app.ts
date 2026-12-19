@@ -42,7 +42,7 @@ import {
   applyAntiCheatStrike,
   buildStageResultRecord,
   createSlidingWindowRateLimiter,
-  evaluateTeamStage1Qualification,
+  evaluateStage1TopPercentQualification,
   gradeStage1,
   isStageDeadlineExceeded,
   runJsChallengeTests,
@@ -72,7 +72,8 @@ const cloneChallenges = (cs: ChallengeDoc[]) =>
   cs.map((c) => ({ ...c, cases: c.cases.map((tc) => ({ ...tc })) }));
 
 const DEFAULT_ACCESS_CODE = 'CYBER26';
-const DEFAULT_STAGE1_CUTOFF = 100;
+const DEFAULT_STAGE1_CUTOFF = 10;
+const DEFAULT_STAGE1_CUTOFF_PERCENT = 50;
 const PARTICIPANT_COOKIE = 'cyberxcape_participant';
 const ADMIN_COOKIE = 'cyberxcape_admin';
 
@@ -84,6 +85,7 @@ function createDefaultState(): PersistedState {
       stage1DurationSec: 1800,
       stage2DurationSec: 2700,
       stage1CutoffScore: DEFAULT_STAGE1_CUTOFF,
+      stage1CutoffPercent: DEFAULT_STAGE1_CUTOFF_PERCENT,
       accessCode: DEFAULT_ACCESS_CODE,
       stage1StartedAtMs: null,
       stage2StartedAtMs: null,
@@ -92,8 +94,8 @@ function createDefaultState(): PersistedState {
       shuffleOptions: true,
       shuffleChallenges: true,
       maxStrikes: SCHEMA_LIMITS.maxStrikes,
-      stage1SpeedBonus: 150,
-      stage2SpeedBonus: 200,
+      stage1SpeedBonus: 0,
+      stage2SpeedBonus: 0,
       updatedAt: nowIso,
     },
     branding: {
@@ -217,6 +219,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
   ready: Promise<void>;
   store: StateStore;
   close: () => void;
+  releaseLock: () => Promise<void>;
 } {
   const STATE_FILE = options.stateFile
     ? path.resolve(options.stateFile)
@@ -287,6 +290,13 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         shuffleOptions: ec.shuffleOptions ?? def.eventConfig.shuffleOptions,
         shuffleChallenges: ec.shuffleChallenges ?? def.eventConfig.shuffleChallenges,
         maxStrikes: typeof ec.maxStrikes === 'number' && ec.maxStrikes >= 1 ? ec.maxStrikes : def.eventConfig.maxStrikes,
+        stage1CutoffPercent:
+          typeof ec.stage1CutoffPercent === 'number' &&
+          Number.isFinite(ec.stage1CutoffPercent) &&
+          ec.stage1CutoffPercent >= 0 &&
+          ec.stage1CutoffPercent <= 100
+            ? Math.round(ec.stage1CutoffPercent)
+            : DEFAULT_STAGE1_CUTOFF_PERCENT,
       },
       branding: { ...def.branding, ...(parsed.branding || {}) },
       teams,
@@ -624,7 +634,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       elapsedMs,
       state.eventConfig.stage1DurationSec,
       stage1Bank(),
-      state.eventConfig.stage1SpeedBonus ?? 150
+      state.eventConfig.stage1SpeedBonus ?? 0
     );
     const proof = signStageScore(1, team.teamCode, score, elapsedMs, HMAC_SECRET);
 
@@ -660,7 +670,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       elapsedMs,
       state.eventConfig.stage2DurationSec,
       stage2Bank(),
-      state.eventConfig.stage2SpeedBonus ?? 200
+      state.eventConfig.stage2SpeedBonus ?? 0
     );
     const proof = signStageScore(2, team.teamCode, graded.score, elapsedMs, HMAC_SECRET);
 
@@ -1584,19 +1594,20 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     const admin = requireAdmin(req, res);
     if (!admin) return;
 
-    const body = (req.body || {}) as { minScore?: number };
-    const minScore =
-      typeof body.minScore === 'number' && Number.isFinite(body.minScore) && body.minScore >= 0
-        ? Math.round(body.minScore)
-        : state.eventConfig.stage1CutoffScore ?? DEFAULT_STAGE1_CUTOFF;
+    const body = (req.body || {}) as { topPercent?: number };
+    const topPercent =
+      typeof body.topPercent === 'number' && Number.isFinite(body.topPercent)
+        ? Math.max(0, Math.min(100, Math.round(body.topPercent)))
+        : state.eventConfig.stage1CutoffPercent ?? DEFAULT_STAGE1_CUTOFF_PERCENT;
 
     const maxStrikes = getMaxStrikes();
     const nowMs = Date.now();
-    state.eventConfig.stage1CutoffScore = minScore;
+    state.eventConfig.stage1CutoffPercent = topPercent;
     state.eventConfig.phase = 'stage1_ended';
     state.eventConfig.updatedAt = new Date(nowMs).toISOString();
 
-    for (const team of Object.values(state.teams)) {
+    const allTeams = Object.values(state.teams);
+    for (const team of allTeams) {
       if (
         !team.stage1SubmittedAtMs &&
         team.qualificationStatus !== 'DISQUALIFIED' &&
@@ -1606,9 +1617,22 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       ) {
         sealStage1ForTeam(team, team.stage1Draft, nowMs);
       }
+    }
 
-      const stage1Score = team.stage1Score ?? 0;
-      const verdict = evaluateTeamStage1Qualification(team, stage1Score, minScore, maxStrikes);
+    const verdicts = evaluateStage1TopPercentQualification(
+      allTeams,
+      topPercent,
+      maxStrikes,
+      state.eventConfig.stage1StartedAtMs
+    );
+    let totalEligible = 0;
+    let qualifyCount = 0;
+
+    for (const team of allTeams) {
+      const verdict = verdicts.get(team.teamCode);
+      if (!verdict) continue;
+      totalEligible = verdict.totalEligible;
+      qualifyCount = verdict.qualifyCount;
       team.qualificationStatus = verdict.status;
       team.disqualificationReason = verdict.reason;
 
@@ -1621,7 +1645,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     persistState();
     broadcastAll();
-    res.json({ ok: true, eventConfig: state.eventConfig });
+    res.json({ ok: true, eventConfig: state.eventConfig, topPercent, totalEligible, qualifyCount });
   });
 
   app.post('/api/admin/stage2/start', (req, res) => {
@@ -1773,7 +1797,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
             elapsedMs,
             state.eventConfig.stage1DurationSec,
             stage1Bank(),
-            state.eventConfig.stage1SpeedBonus ?? 150
+            state.eventConfig.stage1SpeedBonus ?? 0
           );
           const proof = signStageScore(1, team.teamCode, score, elapsedMs, HMAC_SECRET);
           team.stage1Score = score;
@@ -1814,7 +1838,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
             elapsedMs,
             state.eventConfig.stage2DurationSec,
             stage2Bank(),
-            state.eventConfig.stage2SpeedBonus ?? 200
+            state.eventConfig.stage2SpeedBonus ?? 0
           );
           const proof = signStageScore(2, team.teamCode, graded.score, elapsedMs, HMAC_SECRET);
           team.stage2Score = graded.score;
@@ -1918,6 +1942,14 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= options.length) {
       return { ok: false, error: 'Pick which option is correct.' };
     }
+    const resolvedStage: 1 | 2 =
+      raw.stage === undefined
+        ? existing
+          ? questionStage(existing)
+          : 1
+        : Number(raw.stage) === 2
+          ? 2
+          : 1;
     const maxPos = state.questions.reduce((m, q) => Math.max(m, q.position), 0);
     return {
       ok: true,
@@ -1928,18 +1960,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         prompt,
         options,
         correctIndex,
-        points: clampInt(raw.points, 0, 10_000, 50),
+        points: clampInt(raw.points, 0, 10_000, resolvedStage === 1 ? 1 : 50),
         negativePoints: clampInt(raw.negativePoints, 0, 10_000, 0),
         explanation: str(raw.explanation, 2000),
         lockOptions: raw.lockOptions === undefined ? Boolean(existing?.lockOptions) : Boolean(raw.lockOptions),
-        stage:
-          raw.stage === undefined
-            ? existing
-              ? questionStage(existing)
-              : 1
-            : Number(raw.stage) === 2
-              ? 2
-              : 1,
+        stage: resolvedStage,
         code:
           raw.code === undefined
             ? (existing?.code ?? null)
@@ -2276,14 +2301,15 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     }
     if ('stage1DurationMin' in body) cfg.stage1DurationSec = clampInt(body.stage1DurationMin, 1, 600, 30) * 60;
     if ('stage2DurationMin' in body) cfg.stage2DurationSec = clampInt(body.stage2DurationMin, 1, 600, 45) * 60;
-    if ('stage1CutoffScore' in body) cfg.stage1CutoffScore = clampInt(body.stage1CutoffScore, -100_000, 1_000_000, 100);
+    if ('stage1CutoffScore' in body) cfg.stage1CutoffScore = clampInt(body.stage1CutoffScore, -100_000, 1_000_000, DEFAULT_STAGE1_CUTOFF);
+    if ('stage1CutoffPercent' in body) cfg.stage1CutoffPercent = clampInt(body.stage1CutoffPercent, 0, 100, DEFAULT_STAGE1_CUTOFF_PERCENT);
     if ('maxTeams' in body) cfg.maxTeams = clampInt(body.maxTeams, 0, 10_000, 0);
     if ('shuffleQuestions' in body) cfg.shuffleQuestions = Boolean(body.shuffleQuestions);
     if ('shuffleOptions' in body) cfg.shuffleOptions = Boolean(body.shuffleOptions);
     if ('shuffleChallenges' in body) cfg.shuffleChallenges = Boolean(body.shuffleChallenges);
     if ('maxStrikes' in body) cfg.maxStrikes = clampInt(body.maxStrikes, 1, 20, SCHEMA_LIMITS.maxStrikes);
-    if ('stage1SpeedBonus' in body) cfg.stage1SpeedBonus = clampInt(body.stage1SpeedBonus, 0, 100_000, 150);
-    if ('stage2SpeedBonus' in body) cfg.stage2SpeedBonus = clampInt(body.stage2SpeedBonus, 0, 100_000, 200);
+    if ('stage1SpeedBonus' in body) cfg.stage1SpeedBonus = clampInt(body.stage1SpeedBonus, 0, 100_000, 0);
+    if ('stage2SpeedBonus' in body) cfg.stage2SpeedBonus = clampInt(body.stage2SpeedBonus, 0, 100_000, 0);
     if (nextAccessCode !== undefined) cfg.accessCode = nextAccessCode;
     cfg.updatedAt = new Date().toISOString();
     persistState();
@@ -2496,5 +2522,11 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     adminStreams.clear();
   };
 
-  return { app, ready, store, close };
+  const releaseLock = async () => {
+    if (store.releaseRuntimeLock) {
+      await store.releaseRuntimeLock(instanceId);
+    }
+  };
+
+  return { app, ready, store, close, releaseLock };
 }

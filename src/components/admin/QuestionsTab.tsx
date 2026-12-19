@@ -13,7 +13,7 @@ const blankDraft = (position: number, stage: 1 | 2 = 1): Draft => ({
   prompt: '',
   options: ['', '', '', ''],
   correctIndex: 0,
-  points: 50,
+  points: stage === 1 ? 1 : 50,
   negativePoints: 0,
   explanation: '',
   lockOptions: false,
@@ -26,7 +26,7 @@ const IMPORT_EXAMPLE = `[
     "prompt": "Which port does HTTPS use by default?",
     "options": ["80", "443", "22", "8080"],
     "correctIndex": 1,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "stage": 1
   },
@@ -71,7 +71,7 @@ export const QuestionsTab: React.FC<AdminTabProps> = ({ snap, api, adminToken, n
   const [pdfSource, setPdfSource] = useState<'gemini' | 'rule-based' | null>(null);
   const [pdfWarnings, setPdfWarnings] = useState<string[]>([]);
   const [pdfRows, setPdfRows] = useState<PdfImportedQuestion[]>([]);
-  const [pdfPoints, setPdfPoints] = useState(50);
+  const [pdfPoints, setPdfPoints] = useState(1);
   const [pdfNegative, setPdfNegative] = useState(0);
   const [pdfReplace, setPdfReplace] = useState(false);
   const [pdfStage, setPdfStage] = useState<1 | 2>(1);

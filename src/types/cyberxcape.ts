@@ -14,6 +14,8 @@ export interface EventConfigDoc {
   stage1DurationSec: number;
   stage2DurationSec: number;
   stage1CutoffScore?: number;
+  /** Top percentage of eligible Stage 1 squads that qualify for Stage 2 (default 50). */
+  stage1CutoffPercent?: number;
   accessCode?: string;
   stage1StartedAtMs?: number | null;
   stage2StartedAtMs?: number | null;

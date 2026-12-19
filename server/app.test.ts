@@ -138,14 +138,16 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     });
     assert.equal(subC.status, 200);
 
-    // 6. Admin ends/finalizes Stage 1 -> evaluates Qualified vs Disqualified
+    // 6. Admin ends/finalizes Stage 1 -> top 50% of eligible squads (Squad A & Squad C) => top 1 (Squad A) qualifies
     const finS1 = await apiJson(baseUrl, '/api/admin/stage1/finalize', {
       method: 'POST',
       token: adminToken,
-      body: { minScore: 100 },
+      body: { topPercent: 50 },
     });
     assert.equal(finS1.status, 200);
     assert.equal(finS1.data.eventConfig.phase, 'stage1_ended');
+    assert.equal(finS1.data.totalEligible, 2);
+    assert.equal(finS1.data.qualifyCount, 1);
 
     const sessA = await apiJson(baseUrl, '/api/participant/session', { token: tokenA });
     const sessB = await apiJson(baseUrl, '/api/participant/session', { token: tokenB });
@@ -187,7 +189,7 @@ test('End-to-end Admin-gated stage progression and 3-strike anti-cheat enforceme
     });
     assert.equal(subS2A.status, 200);
     assert.ok(subS2A.data.team.stage2SubmittedAtMs);
-    assert.ok(subS2A.data.team.stage2Score >= 80);
+    assert.equal(subS2A.data.team.stage2Score, s2q1.points);
 
     // 8. Admin ends Stage 2 -> checks roster strikes & leaderboard
     const endS2 = await apiJson(baseUrl, '/api/admin/stage2/end', {
@@ -918,11 +920,11 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 code MCQ 
     });
     const admin = adminLogin.data.token as string;
     const questions = adminLogin.data.snapshot.questions;
-    // Disable shuffleOptions for straightforward index checks + 0 cutoff
+    // Disable shuffleOptions for straightforward index checks + top 100% qualify
     await apiJson(baseUrl, '/api/admin/settings', {
       method: 'POST',
       token: admin,
-      body: { shuffleOptions: false, stage1CutoffScore: 0, stage1SpeedBonus: 0, stage2SpeedBonus: 0 },
+      body: { shuffleOptions: false, stage1CutoffPercent: 100, stage1SpeedBonus: 0, stage2SpeedBonus: 0 },
     });
 
     const enter = await apiJson(baseUrl, '/api/participant/enter', {
@@ -940,7 +942,7 @@ test('Regrade Stage 1 & 2, results/details accuracy analytics, Stage 2 code MCQ 
     await apiJson(baseUrl, '/api/admin/stage1/finalize', {
       method: 'POST',
       token: admin,
-      body: { minScore: 0 },
+      body: { topPercent: 100 },
     });
 
     // Update q1 correctIndex to 0, then regrade Stage 1
@@ -1176,6 +1178,96 @@ test('Hydrate backfills a 4-digit joinPin on legacy teams without a PIN and pers
       },
     });
     assert.equal(withPin.status, 200);
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Stage 1 finalize defaults to top 50% of eligible squads (not fixed point cutoff)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-top50-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'top50-test-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const login = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = login.data.token as string;
+    assert.equal(login.data.snapshot.eventConfig.stage1CutoffPercent, 50);
+
+    await apiJson(baseUrl, '/api/admin/settings', {
+      method: 'POST',
+      token: admin,
+      body: { shuffleOptions: false, stage1SpeedBonus: 0, stage2SpeedBonus: 0 },
+    });
+
+    const enterSquad = async (name: string) =>
+      (await apiJson(baseUrl, '/api/participant/enter', {
+        method: 'POST',
+        body: { accessCode: 'CYBER26', teamName: name },
+      })).data.token as string;
+
+    const t1 = await enterSquad('TopOne');
+    const t2 = await enterSquad('TopTwo');
+    const t3 = await enterSquad('BottomOne');
+    const t4 = await enterSquad('BottomTwo');
+    const t5 = await enterSquad('NoSubmit');
+
+    await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin });
+
+    const qList = (await apiJson(baseUrl, '/api/stages/1/questions', { token: t1 })).data.questions as Array<{ id: string }>;
+    const correctMap: Record<string, number> = {};
+    for (const q of login.data.snapshot.questions as Array<{ id: string; stage?: number; correctIndex: number }>) {
+      if ((q.stage ?? 1) === 1) correctMap[q.id] = q.correctIndex;
+    }
+
+    const pickN = (n: number) => {
+      const ans: Record<string, number> = {};
+      qList.slice(0, n).forEach((q) => {
+        ans[q.id] = correctMap[q.id];
+      });
+      return ans;
+    };
+
+    // Scores: TopOne=3, TopTwo=2, BottomOne=1, BottomTwo=0, NoSubmit=unsubmitted
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t1, body: { answers: pickN(3) } });
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t2, body: { answers: pickN(2) } });
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t3, body: { answers: pickN(1) } });
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t4, body: { answers: {} } });
+
+    // Finalize with no body -> uses default top 50% of 4 eligible = 2 qualified
+    const fin = await apiJson(baseUrl, '/api/admin/stage1/finalize', {
+      method: 'POST',
+      token: admin,
+      body: {},
+    });
+    assert.equal(fin.status, 200);
+    assert.equal(fin.data.topPercent, 50);
+    assert.equal(fin.data.totalEligible, 4);
+    assert.equal(fin.data.qualifyCount, 2);
+
+    const statusOf = async (token: string) =>
+      (await apiJson(baseUrl, '/api/participant/session', { token })).data.team.qualificationStatus;
+
+    assert.equal(await statusOf(t1), 'QUALIFIED');
+    assert.equal(await statusOf(t2), 'QUALIFIED');
+    assert.equal(await statusOf(t3), 'DISQUALIFIED');
+    assert.equal(await statusOf(t4), 'DISQUALIFIED');
+    assert.equal(await statusOf(t5), 'DISQUALIFIED');
   } finally {
     close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

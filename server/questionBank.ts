@@ -20,7 +20,7 @@ const SEED: SeedQuestion[] = [
       "yourname2026"
     ],
     "correctIndex": 2,
-    "points": 30,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "It is long and mixes upper and lower case, digits and symbols, and it isn't a dictionary word or a personal detail.",
     "lockOptions": false
@@ -37,7 +37,7 @@ const SEED: SeedQuestion[] = [
       "The bank's server lost your phone number"
     ],
     "correctIndex": 0,
-    "points": 30,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Real banks never ask you to read out an OTP. Anyone who has it can approve the transaction.",
     "lockOptions": false
@@ -54,7 +54,7 @@ const SEED: SeedQuestion[] = [
       "A fake tech-support scam trying to scare you"
     ],
     "correctIndex": 3,
-    "points": 30,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Scareware uses panic to get you to call the scammers or install their \"fix\".",
     "lockOptions": false
@@ -71,7 +71,7 @@ const SEED: SeedQuestion[] = [
       "Connect it to your smartphone using an OTG cable"
     ],
     "correctIndex": 1,
-    "points": 30,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Dropped USB drives are a classic baiting attack. They can install malware the moment they are plugged in.",
     "lockOptions": false
@@ -88,7 +88,7 @@ const SEED: SeedQuestion[] = [
       "Turn off your antivirus first"
     ],
     "correctIndex": 1,
-    "points": 30,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Hovering shows the real link target, which often differs from the text that is displayed.",
     "lockOptions": false
@@ -105,7 +105,7 @@ const SEED: SeedQuestion[] = [
       "Trojan"
     ],
     "correctIndex": 3,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "A Trojan pretends to be useful software while hiding a malicious function such as a backdoor.",
     "lockOptions": false
@@ -122,7 +122,7 @@ const SEED: SeedQuestion[] = [
       "Portability"
     ],
     "correctIndex": 0,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Integrity means data stays accurate and unaltered. An unauthorized change breaks it.",
     "lockOptions": false
@@ -139,7 +139,7 @@ const SEED: SeedQuestion[] = [
       "Defense in Depth"
     ],
     "correctIndex": 2,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Give each person only the minimum access their job needs, so a mistake or a stolen account can do little damage.",
     "lockOptions": false
@@ -156,7 +156,7 @@ const SEED: SeedQuestion[] = [
       "A Virus cannot be detected by antivirus software"
     ],
     "correctIndex": 0,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Worms self-propagate through network flaws. Viruses ride on files that a user opens or runs.",
     "lockOptions": false
@@ -173,7 +173,7 @@ const SEED: SeedQuestion[] = [
       "Cold boot attack"
     ],
     "correctIndex": 2,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "The attacker sits between the two parties and can read or change the traffic.",
     "lockOptions": false
@@ -190,7 +190,7 @@ const SEED: SeedQuestion[] = [
       "Hashing automatically emails users when they forget their password"
     ],
     "correctIndex": 1,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Encryption can be reversed with a key. A hash cannot, so a leak doesn't directly reveal the passwords.",
     "lockOptions": false
@@ -207,7 +207,7 @@ const SEED: SeedQuestion[] = [
       "Both login credentials and every typed command can be read in plaintext"
     ],
     "correctIndex": 3,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Telnet has no encryption. SSH encrypts the whole session.",
     "lockOptions": false
@@ -224,7 +224,7 @@ const SEED: SeedQuestion[] = [
       "Disk fragmentation"
     ],
     "correctIndex": 0,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Poisoned DNS records point a real domain name to the attacker's IP address.",
     "lockOptions": false
@@ -241,7 +241,7 @@ const SEED: SeedQuestion[] = [
       "Executing a normal email sync"
     ],
     "correctIndex": 2,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Fast probes across many common service ports are a sign of reconnaissance.",
     "lockOptions": false
@@ -258,7 +258,7 @@ const SEED: SeedQuestion[] = [
       "Availability"
     ],
     "correctIndex": 3,
-    "points": 50,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Nothing was leaked or changed, but legitimate users can no longer get to the data.",
     "lockOptions": false
@@ -275,7 +275,7 @@ const SEED: SeedQuestion[] = [
       "The hash stays identical because punctuation is ignored"
     ],
     "correctIndex": 1,
-    "points": 80,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Any change to the input, even one bit, gives a completely different fixed-length digest.",
     "lockOptions": false
@@ -292,7 +292,7 @@ const SEED: SeedQuestion[] = [
       "Diffie-Hellman key exchange"
     ],
     "correctIndex": 2,
-    "points": 80,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Base64 is an encoding, not encryption. The \"==\" padding and decoding without a key give it away.",
     "lockOptions": false
@@ -309,7 +309,7 @@ const SEED: SeedQuestion[] = [
       "Cross-Site Scripting (XSS)"
     ],
     "correctIndex": 0,
-    "points": 80,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "The forged request rides on the victim's logged-in session. CSRF tokens and SameSite cookies stop it.",
     "lockOptions": false
@@ -326,7 +326,7 @@ const SEED: SeedQuestion[] = [
       "Server-Side Request Forgery (SSRF)"
     ],
     "correctIndex": 3,
-    "points": 80,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "The attacker makes the server send requests to internal addresses that it can reach but outsiders can't.",
     "lockOptions": false
@@ -343,7 +343,7 @@ const SEED: SeedQuestion[] = [
       "It compresses the cookie to save bandwidth"
     ],
     "correctIndex": 1,
-    "points": 80,
+    "points": 1,
     "negativePoints": 0,
     "explanation": "Even if an XSS script runs, it can't read document.cookie to steal the session.",
     "lockOptions": false

@@ -25,7 +25,7 @@ if (fs.existsSync(envPath)) {
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
-  const { app, ready, store } = createCyberxcapeApp();
+  const { app, ready, store, close, releaseLock } = createCyberxcapeApp();
 
   try {
     await ready;
@@ -43,10 +43,16 @@ async function startServer() {
   // Write any pending changes before the process stops (Cloud Run sends SIGTERM).
   const shutdown = async (signal: string) => {
     console.log(`${signal} received, saving state...`);
+    close();
     try {
       await store.flush();
     } catch (err) {
       console.error('Final save failed:', err);
+    }
+    try {
+      await releaseLock();
+    } catch (err) {
+      console.error('Runtime lock release failed:', err);
     }
     process.exit(0);
   };

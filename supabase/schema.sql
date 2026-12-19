@@ -17,15 +17,16 @@ create table if not exists public.arena_settings (
                         check (phase in ('waiting','stage1','stage1_ended','stage2','completed')),
   stage1_duration_sec   integer not null default 1800,
   stage2_duration_sec   integer not null default 2700,
-  stage1_cutoff_score   integer default 100,
+  stage1_cutoff_score   integer default 10,
+  stage1_cutoff_percent integer default 50,
   access_code           text default 'CYBER26',
   max_teams             integer default 0,
   shuffle_questions     boolean default true,
   shuffle_options       boolean default true,
   shuffle_challenges    boolean default true,
   max_strikes           integer default 3,
-  stage1_speed_bonus    integer default 150,
-  stage2_speed_bonus    integer default 200,
+  stage1_speed_bonus    integer default 0,
+  stage2_speed_bonus    integer default 0,
   stage1_started_at_ms  bigint,
   stage2_started_at_ms  bigint,
   updated_at            timestamptz default now(),
@@ -123,9 +124,10 @@ create table if not exists public.arena_runtime (
 -- Migrations for existing databases (safe to re-run)
 alter table public.arena_teams     add column if not exists join_pin           text;
 alter table public.arena_settings  add column if not exists shuffle_options    boolean default true;
-alter table public.arena_settings  add column if not exists shuffle_challenges boolean default true;
-alter table public.arena_settings  add column if not exists max_strikes        integer default 3;
-alter table public.arena_questions add column if not exists lock_options       boolean not null default false;
+alter table public.arena_settings  add column if not exists shuffle_challenges    boolean default true;
+alter table public.arena_settings  add column if not exists max_strikes           integer default 3;
+alter table public.arena_settings  add column if not exists stage1_cutoff_percent integer default 50;
+alter table public.arena_questions add column if not exists lock_options          boolean not null default false;
 alter table public.arena_settings  alter column shuffle_questions set default true;
 -- Stage 2 = C debugging code MCQs (questions carry a stage and an optional code snippet)
 alter table public.arena_questions add column if not exists stage              smallint not null default 1;
