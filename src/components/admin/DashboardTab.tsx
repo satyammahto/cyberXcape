@@ -104,7 +104,7 @@ export const DashboardTab: React.FC<AdminTabProps> = ({ snap, api, notify, fail,
         const eligibleNow = teams.filter(
           (t) =>
             t.accessGranted &&
-            t.qualificationStatus !== 'DISQUALIFIED' &&
+            (t.qualificationStatus !== 'DISQUALIFIED' || Boolean(t.disqualifiedByRank)) &&
             t.strikeCount < maxStrikes &&
             (Boolean(t.stage1SubmittedAtMs) || Object.keys(t.stage1Draft || {}).length > 0)
         ).length;

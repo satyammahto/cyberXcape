@@ -18,6 +18,10 @@ interface UseAntiCheatOptions {
 
 export const TAB_HIDDEN_GRACE_MS = 2000;
 export const WINDOW_BLUR_GRACE_MS = 3000;
+export const SHORT_TAB_SWITCH_STRIKE_EVERY = 3;
+export const SHORT_TAB_SWITCH_WARNING =
+  'Tab switch detected. Repeated switching counts as a strike.';
+export const SHORT_TAB_SWITCH_REASON = 'Repeated quick tab switching';
 
 export function hasExceededGrace(
   startedAtMs: number | null,
@@ -27,9 +31,82 @@ export function hasExceededGrace(
   return startedAtMs !== null && nowMs - startedAtMs >= graceMs;
 }
 
+export function classifyHiddenReturn(
+  hiddenAtMs: number | null,
+  nowMs: number,
+  alreadyStruck: boolean,
+  shortSwitchCount: number,
+  graceMs: number = TAB_HIDDEN_GRACE_MS,
+  strikeEvery: number = SHORT_TAB_SWITCH_STRIKE_EVERY
+): {
+  outcome: 'none' | 'long_strike' | 'short_warning' | 'short_strike';
+  nextShortSwitchCount: number;
+} {
+  if (hiddenAtMs === null || alreadyStruck) {
+    return { outcome: 'none', nextShortSwitchCount: shortSwitchCount };
+  }
+  if (nowMs - hiddenAtMs >= graceMs) {
+    return { outcome: 'long_strike', nextShortSwitchCount: shortSwitchCount };
+  }
+  const nextCount = shortSwitchCount + 1;
+  if (nextCount % strikeEvery === 0) {
+    return { outcome: 'short_strike', nextShortSwitchCount: nextCount };
+  }
+  return { outcome: 'short_warning', nextShortSwitchCount: nextCount };
+}
+
 type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element | null;
+  webkitFullscreenEnabled?: boolean;
 };
+
+type FullscreenRoot = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+export interface FullscreenRequirementEnv {
+  hasDocument: boolean;
+  fullscreenEnabled: boolean;
+  hasRequestFullscreen: boolean;
+  userAgent: string;
+  platform: string;
+  maxTouchPoints: number;
+  coarsePointerOnly: boolean;
+}
+
+export function shouldRequireFullscreen(env?: FullscreenRequirementEnv): boolean {
+  if (!env) {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+    const doc = document as FullscreenDocument;
+    const root = document.documentElement as FullscreenRoot | null;
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    const fine = window.matchMedia?.('(pointer: fine)')?.matches ?? false;
+    return shouldRequireFullscreen({
+      hasDocument: true,
+      fullscreenEnabled: Boolean(doc.fullscreenEnabled || doc.webkitFullscreenEnabled),
+      hasRequestFullscreen: Boolean(root && (root.requestFullscreen || root.webkitRequestFullscreen)),
+      userAgent: nav?.userAgent || '',
+      platform: nav?.platform || '',
+      maxTouchPoints: nav?.maxTouchPoints ?? 0,
+      coarsePointerOnly: coarse && !fine,
+    });
+  }
+
+  if (!env.hasDocument || !env.fullscreenEnabled || !env.hasRequestFullscreen) {
+    return false;
+  }
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(env.userAgent)) {
+    return false;
+  }
+  if (env.platform === 'MacIntel' && env.maxTouchPoints > 1) {
+    return false;
+  }
+  if (env.coarsePointerOnly) {
+    return false;
+  }
+  return true;
+}
 
 function isFullscreenActive(): boolean {
   if (typeof document === 'undefined') return false;
@@ -62,14 +139,17 @@ export function useAntiCheat({
   onTeamUpdated,
 }: UseAntiCheatOptions) {
   const [activeWarning, setActiveWarning] = useState<AntiCheatWarning | null>(null);
-  const [needsFullscreenReturn, setNeedsFullscreenReturn] = useState(false);
+  const [shortSwitchWarning, setShortSwitchWarning] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => isFullscreenActive());
+  const [fullscreenRequired] = useState<boolean>(() => shouldRequireFullscreen());
 
   const lastStrikeAtRef = useRef<number>(0);
   const lastFsStrikeAtRef = useRef<number>(0);
   const hiddenTimerRef = useRef<number | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
   const hiddenStruckRef = useRef<boolean>(false);
+  const shortSwitchCountRef = useRef<number>(0);
+  const shortSwitchToastTimerRef = useRef<number | null>(null);
   const blurTimerRef = useRef<number | null>(null);
   const blurAtRef = useRef<number | null>(null);
   const blurStruckRef = useRef<boolean>(false);
@@ -85,11 +165,17 @@ export function useAntiCheat({
   const onTeamUpdatedRef = useRef(onTeamUpdated);
   onTeamUpdatedRef.current = onTeamUpdated;
 
+  const dismissShortSwitchWarning = useCallback(() => {
+    if (shortSwitchToastTimerRef.current !== null) {
+      window.clearTimeout(shortSwitchToastTimerRef.current);
+      shortSwitchToastTimerRef.current = null;
+    }
+    setShortSwitchWarning(null);
+  }, []);
+
   const requestFullscreen = useCallback(async () => {
     try {
-      const root = document.documentElement as HTMLElement & {
-        webkitRequestFullscreen?: () => Promise<void> | void;
-      };
+      const root = document.documentElement as FullscreenRoot;
       if (!isFullscreenActive()) {
         if (root.requestFullscreen) {
           await root.requestFullscreen();
@@ -101,7 +187,6 @@ export function useAntiCheat({
         enteredFullscreenRef.current = true;
         setIsFullscreen(true);
       }
-      setNeedsFullscreenReturn(false);
     } catch {
       // Browsers may reject fullscreen outside direct user interaction
     }
@@ -156,9 +241,10 @@ export function useAntiCheat({
   );
 
   useEffect(() => {
+    shortSwitchCountRef.current = 0;
     if (!enabled) {
       setActiveWarning(null);
-      setNeedsFullscreenReturn(false);
+      dismissShortSwitchWarning();
       hiddenAtRef.current = null;
       hiddenStruckRef.current = false;
       blurAtRef.current = null;
@@ -192,25 +278,54 @@ export function useAntiCheat({
       }
     };
 
+    const showShortSwitchToast = () => {
+      if (shortSwitchToastTimerRef.current !== null) {
+        window.clearTimeout(shortSwitchToastTimerRef.current);
+      }
+      setShortSwitchWarning(SHORT_TAB_SWITCH_WARNING);
+      shortSwitchToastTimerRef.current = window.setTimeout(() => {
+        shortSwitchToastTimerRef.current = null;
+        setShortSwitchWarning(null);
+      }, 5000);
+    };
+
     const strikeFullscreenExit = () => {
+      if (!fullscreenRequired) return;
       const now = Date.now();
       if (now - lastFsStrikeAtRef.current < 500) return;
       lastFsStrikeAtRef.current = now;
-      setNeedsFullscreenReturn(true);
       void recordViolation('Exited fullscreen mode');
     };
 
     const checkPendingReturnViolations = () => {
       const now = Date.now();
-      if (
-        !hiddenStruckRef.current &&
-        hasExceededGrace(hiddenAtRef.current, now, TAB_HIDDEN_GRACE_MS)
-      ) {
-        hiddenStruckRef.current = true;
+      const classified = classifyHiddenReturn(
+        hiddenAtRef.current,
+        now,
+        hiddenStruckRef.current,
+        shortSwitchCountRef.current
+      );
+      if (classified.outcome !== 'none') {
+        shortSwitchCountRef.current = classified.nextShortSwitchCount;
         hiddenAtRef.current = null;
-        void recordViolation('Tab hidden for more than 2 seconds');
-        return;
+        if (classified.outcome === 'long_strike') {
+          hiddenStruckRef.current = true;
+          dismissShortSwitchWarning();
+          void recordViolation('Tab hidden for more than 2 seconds');
+          return;
+        }
+        if (classified.outcome === 'short_strike') {
+          hiddenStruckRef.current = true;
+          dismissShortSwitchWarning();
+          void recordViolation(SHORT_TAB_SWITCH_REASON);
+          return;
+        }
+        if (classified.outcome === 'short_warning') {
+          showShortSwitchToast();
+          return;
+        }
       }
+
       if (
         !blurStruckRef.current &&
         hasExceededGrace(blurAtRef.current, now, WINDOW_BLUR_GRACE_MS)
@@ -235,6 +350,7 @@ export function useAntiCheat({
         if (document.hidden && !hiddenStruckRef.current) {
           hiddenStruckRef.current = true;
           hiddenAtRef.current = null;
+          dismissShortSwitchWarning();
           void recordViolation('Tab hidden for more than 2 seconds');
         }
       }, TAB_HIDDEN_GRACE_MS);
@@ -301,10 +417,13 @@ export function useAntiCheat({
       setIsFullscreen(fsActive);
       if (fsActive) {
         enteredFullscreenRef.current = true;
-        setNeedsFullscreenReturn(false);
       } else if (enteredFullscreenRef.current) {
         strikeFullscreenExit();
       }
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
     };
 
     const handleCopyOrCut = (e: ClipboardEvent) => {
@@ -346,7 +465,7 @@ export function useAntiCheat({
       }
 
       // Catch Escape exiting DOM fullscreen (or F11 fullscreen) even if fullscreenchange is delayed/missed
-      if (e.key === 'Escape') {
+      if (fullscreenRequired && e.key === 'Escape') {
         if (isFullscreenActive()) {
           enteredFullscreenRef.current = true;
           clearEscapeFsTimer();
@@ -377,6 +496,7 @@ export function useAntiCheat({
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    document.addEventListener('contextmenu', handleContextMenu, true);
     document.addEventListener('copy', handleCopyOrCut, true);
     document.addEventListener('cut', handleCopyOrCut, true);
     document.addEventListener('paste', handlePaste, true);
@@ -386,6 +506,7 @@ export function useAntiCheat({
       clearHiddenTimer();
       clearBlurTimer();
       clearEscapeFsTimer();
+      dismissShortSwitchWarning();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('pageshow', handlePageShow);
@@ -393,21 +514,27 @@ export function useAntiCheat({
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('contextmenu', handleContextMenu, true);
       document.removeEventListener('copy', handleCopyOrCut, true);
       document.removeEventListener('cut', handleCopyOrCut, true);
       document.removeEventListener('paste', handlePaste, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [enabled, recordViolation]);
+  }, [dismissShortSwitchWarning, enabled, fullscreenRequired, recordViolation, stage]);
 
   const dismissWarningAndResume = useCallback(async () => {
     setActiveWarning(null);
     await requestFullscreen();
   }, [requestFullscreen]);
 
+  const needsFullscreenReturn = Boolean(enabled && fullscreenRequired && !isFullscreen);
+
   return {
     activeWarning,
+    shortSwitchWarning,
+    dismissShortSwitchWarning,
     isFullscreen,
+    fullscreenRequired,
     needsFullscreenReturn,
     requestFullscreen,
     dismissWarningAndResume,

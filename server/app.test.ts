@@ -1274,3 +1274,101 @@ test('Stage 1 finalize defaults to top 50% of eligible squads (not fixed point c
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Re-running Stage 1 finalize at 75% after 50% re-ranks previously ranked-out squads (2 -> 3 of 4 qualified)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberxcape-refinalize-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+  const { app, close } = createCyberxcapeApp({
+    adminId: 'TESTADMIN',
+    adminPassword: 'testpassword123',
+    hmacSecret: 'refinalize-test-secret',
+    stateFile,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', reject);
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const login = await apiJson(baseUrl, '/api/admin/login', {
+      method: 'POST',
+      body: { adminId: 'TESTADMIN', password: 'testpassword123' },
+    });
+    const admin = login.data.token as string;
+
+    await apiJson(baseUrl, '/api/admin/settings', {
+      method: 'POST',
+      token: admin,
+      body: { shuffleOptions: false, stage1SpeedBonus: 0, stage2SpeedBonus: 0 },
+    });
+
+    const enterSquad = async (name: string) =>
+      (await apiJson(baseUrl, '/api/participant/enter', {
+        method: 'POST',
+        body: { accessCode: 'CYBER26', teamName: name },
+      })).data.token as string;
+
+    const t1 = await enterSquad('RankOne');
+    const t2 = await enterSquad('RankTwo');
+    const t3 = await enterSquad('RankThree');
+    const t4 = await enterSquad('RankFour');
+
+    await apiJson(baseUrl, '/api/admin/stage1/start', { method: 'POST', token: admin });
+
+    const qList = (await apiJson(baseUrl, '/api/stages/1/questions', { token: t1 })).data.questions as Array<{ id: string }>;
+    const correctMap: Record<string, number> = {};
+    for (const q of login.data.snapshot.questions as Array<{ id: string; stage?: number; correctIndex: number }>) {
+      if ((q.stage ?? 1) === 1) correctMap[q.id] = q.correctIndex;
+    }
+
+    const pickN = (n: number) => {
+      const ans: Record<string, number> = {};
+      qList.slice(0, n).forEach((q) => {
+        ans[q.id] = correctMap[q.id];
+      });
+      return ans;
+    };
+
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t1, body: { answers: pickN(4) } });
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t2, body: { answers: pickN(3) } });
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t3, body: { answers: pickN(2) } });
+    await apiJson(baseUrl, '/api/stages/1/submit', { method: 'POST', token: t4, body: { answers: pickN(1) } });
+
+    const statusOf = async (token: string) =>
+      (await apiJson(baseUrl, '/api/participant/session', { token })).data.team.qualificationStatus;
+
+    // 1st finalize at 50% -> top 2 qualify, 2 ranked out
+    const fin50 = await apiJson(baseUrl, '/api/admin/stage1/finalize', {
+      method: 'POST',
+      token: admin,
+      body: { topPercent: 50 },
+    });
+    assert.equal(fin50.status, 200);
+    assert.equal(fin50.data.totalEligible, 4);
+    assert.equal(fin50.data.qualifyCount, 2);
+    assert.equal(await statusOf(t1), 'QUALIFIED');
+    assert.equal(await statusOf(t2), 'QUALIFIED');
+    assert.equal(await statusOf(t3), 'DISQUALIFIED');
+    assert.equal(await statusOf(t4), 'DISQUALIFIED');
+
+    // 2nd finalize at 75% -> all 4 still ranked, ceil(4 * 0.75) = 3 qualify
+    const fin75 = await apiJson(baseUrl, '/api/admin/stage1/finalize', {
+      method: 'POST',
+      token: admin,
+      body: { topPercent: 75 },
+    });
+    assert.equal(fin75.status, 200);
+    assert.equal(fin75.data.totalEligible, 4);
+    assert.equal(fin75.data.qualifyCount, 3);
+    assert.equal(await statusOf(t1), 'QUALIFIED');
+    assert.equal(await statusOf(t2), 'QUALIFIED');
+    assert.equal(await statusOf(t3), 'QUALIFIED');
+    assert.equal(await statusOf(t4), 'DISQUALIFIED');
+  } finally {
+    close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

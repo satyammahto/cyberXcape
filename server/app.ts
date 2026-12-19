@@ -120,6 +120,7 @@ function hydrateTeamDefaults(raw: Partial<TeamDoc>): TeamDoc {
     accessGranted: Boolean(raw.accessGranted ?? true),
     qualificationStatus: raw.qualificationStatus || 'PENDING',
     disqualificationReason: raw.disqualificationReason ?? null,
+    disqualifiedByRank: Boolean(raw.disqualifiedByRank),
     strikeCount: typeof raw.strikeCount === 'number' ? raw.strikeCount : 0,
     violations: Array.isArray(raw.violations) ? raw.violations : [],
     stage1StartedAtMs: raw.stage1StartedAtMs ?? null,
@@ -889,6 +890,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         accessGranted: true,
         qualificationStatus: 'PENDING',
         disqualificationReason: null,
+        disqualifiedByRank: false,
         strikeCount: 0,
         violations: [],
         stage1StartedAtMs:
@@ -1086,6 +1088,9 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
     team.violations = updated.violations;
     team.qualificationStatus = updated.qualificationStatus;
     team.disqualificationReason = updated.disqualificationReason;
+    if (updated.disqualified) {
+      team.disqualifiedByRank = false;
+    }
 
     if (state.results[team.teamCode]) {
       state.results[team.teamCode].strikeCount = team.strikeCount;
@@ -1527,6 +1532,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
 
     const maxStrikes = getMaxStrikes();
     team.qualificationStatus = body.qualificationStatus;
+    team.disqualifiedByRank = false;
     if (body.qualificationStatus === 'DISQUALIFIED') {
       team.disqualificationReason = body.reason?.trim() || 'Disqualified by Admin.';
     } else {
@@ -1635,6 +1641,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
       qualifyCount = verdict.qualifyCount;
       team.qualificationStatus = verdict.status;
       team.disqualificationReason = verdict.reason;
+      team.disqualifiedByRank = verdict.disqualifiedByRank;
 
       if (state.results[team.teamCode]) {
         state.results[team.teamCode].qualificationStatus = team.qualificationStatus;
@@ -2455,6 +2462,7 @@ export function createCyberxcapeApp(options: CyberxcapeAppOptions = {}): {
         Object.assign(team, {
           qualificationStatus: 'PENDING',
           disqualificationReason: null,
+          disqualifiedByRank: false,
           strikeCount: 0,
           violations: [],
           stage1StartedAtMs: null,

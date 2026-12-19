@@ -122,7 +122,10 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
 
   const {
     activeWarning,
+    shortSwitchWarning,
+    dismissShortSwitchWarning,
     isFullscreen,
+    fullscreenRequired,
     needsFullscreenReturn,
     requestFullscreen,
     dismissWarningAndResume,
@@ -374,7 +377,10 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
     <div className="min-h-screen bg-[#050806] text-[#F1F5F2] flex flex-col select-none">
       <AntiCheatOverlay
         warning={activeWarning}
+        quickSwitchToast={shortSwitchWarning}
+        onDismissQuickSwitchToast={dismissShortSwitchWarning}
         needsFullscreenReturn={needsFullscreenReturn}
+        fullscreenRequired={fullscreenRequired}
         onReturnFullscreen={() => void requestFullscreen()}
         onAcknowledge={() => void dismissWarningAndResume()}
       />
@@ -430,7 +436,7 @@ export const Stage1Terminal: React.FC<Stage1TerminalProps> = ({
               </span>
             </div>
 
-            {!isFullscreen && (
+            {fullscreenRequired && !isFullscreen && (
               <button
                 type="button"
                 onClick={() => void requestFullscreen()}

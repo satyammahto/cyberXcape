@@ -274,6 +274,7 @@ export function evaluateTeamStage1Qualification(
 export interface Stage1QualificationVerdict {
   status: QualificationStatus;
   reason: string | null;
+  disqualifiedByRank: boolean;
   rank: number | null;
   totalEligible: number;
   qualifyCount: number;
@@ -294,7 +295,10 @@ export function evaluateStage1TopPercentQualification(
   const ineligible = new Map<string, { status: QualificationStatus; reason: string | null }>();
 
   for (const team of teams) {
-    if (team.strikeCount >= limit || team.qualificationStatus === 'DISQUALIFIED') {
+    if (
+      team.strikeCount >= limit ||
+      (team.qualificationStatus === 'DISQUALIFIED' && !team.disqualifiedByRank)
+    ) {
       ineligible.set(team.teamCode, {
         status: 'DISQUALIFIED',
         reason:
@@ -343,6 +347,7 @@ export function evaluateStage1TopPercentQualification(
     verdicts.set(code, {
       status: v.status,
       reason: v.reason,
+      disqualifiedByRank: false,
       rank: null,
       totalEligible,
       qualifyCount,
@@ -355,6 +360,7 @@ export function evaluateStage1TopPercentQualification(
       verdicts.set(team.teamCode, {
         status: 'QUALIFIED',
         reason: null,
+        disqualifiedByRank: false,
         rank,
         totalEligible,
         qualifyCount,
@@ -363,6 +369,7 @@ export function evaluateStage1TopPercentQualification(
       verdicts.set(team.teamCode, {
         status: 'DISQUALIFIED',
         reason: `Ranked #${rank} of ${totalEligible} in Stage 1 (outside top ${pct}%, ${qualifyCount} qualified).`,
+        disqualifiedByRank: true,
         rank,
         totalEligible,
         qualifyCount,

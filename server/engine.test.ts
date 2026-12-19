@@ -28,6 +28,10 @@ import {
   mapStage1AnswersToOriginal,
 } from './challenges.ts';
 import { SupabaseStore, normalizeSupabaseUrl, parseMissingColumnError } from './store.ts';
+import {
+  classifyHiddenReturn,
+  shouldRequireFullscreen,
+} from '../src/hooks/useAntiCheat.ts';
 import type { EventConfigDoc, McqQuestionDoc, StageResultDoc, TeamDoc } from '../src/types/cyberxcape.ts';
 
 const TEST_SECRET = 'unit-test-hmac-secret-key';
@@ -156,6 +160,26 @@ test('Stage 1 top-percent qualification ranks eligible squads with speed tie-bre
   assert.equal([...v0.values()].filter((x) => x.status === 'QUALIFIED').length, 0);
   const v100 = evaluateStage1TopPercentQualification(teams.slice(0, 4), 100, 3, baseStart);
   assert.equal([...v100.values()].filter((x) => x.status === 'QUALIFIED').length, 4);
+
+  // Re-running finalize: rank-DQ teams are re-ranked while admin/anti-cheat DQ stays ineligible
+  const reRunTeams = [
+    makeTeam({ teamCode: 'R1', stage1Score: 20, qualificationStatus: 'QUALIFIED', disqualifiedByRank: false, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 10_000 }),
+    makeTeam({ teamCode: 'R2', stage1Score: 15, qualificationStatus: 'QUALIFIED', disqualifiedByRank: false, stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 20_000 }),
+    makeTeam({ teamCode: 'R3', stage1Score: 10, qualificationStatus: 'DISQUALIFIED', disqualifiedByRank: true, disqualificationReason: 'Ranked #3 of 4 in Stage 1 (outside top 50%, 2 qualified).', stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 30_000 }),
+    makeTeam({ teamCode: 'R4', stage1Score: 5, qualificationStatus: 'DISQUALIFIED', disqualifiedByRank: true, disqualificationReason: 'Ranked #4 of 4 in Stage 1 (outside top 50%, 2 qualified).', stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 40_000 }),
+    makeTeam({ teamCode: 'R_ADMIN_DQ', stage1Score: 19, qualificationStatus: 'DISQUALIFIED', disqualifiedByRank: false, disqualificationReason: 'Disqualified by Admin.', stage1StartedAtMs: baseStart, stage1SubmittedAtMs: baseStart + 15_000 }),
+  ];
+  const v75 = evaluateStage1TopPercentQualification(reRunTeams, 75, 3, baseStart);
+  assert.equal(v75.get('R1')?.status, 'QUALIFIED');
+  assert.equal(v75.get('R2')?.status, 'QUALIFIED');
+  assert.equal(v75.get('R3')?.status, 'QUALIFIED');
+  assert.equal(v75.get('R3')?.disqualifiedByRank, false);
+  assert.equal(v75.get('R4')?.status, 'DISQUALIFIED');
+  assert.equal(v75.get('R4')?.disqualifiedByRank, true);
+  assert.equal(v75.get('R_ADMIN_DQ')?.status, 'DISQUALIFIED');
+  assert.equal(v75.get('R_ADMIN_DQ')?.disqualifiedByRank, false);
+  assert.equal(v75.get('R1')?.totalEligible, 4);
+  assert.equal(v75.get('R1')?.qualifyCount, 3);
 });
 
 test('Anti-cheat strike engine increments strikes and disqualifies on 3rd strike', () => {
@@ -559,6 +583,58 @@ test('SupabaseStore.releaseRuntimeLock deletes only matching instance_id row', a
     ['id', 1],
     ['instance_id', 'abc123def456'],
   ]);
+});
+
+test('shouldRequireFullscreen enforces fullscreen only on desktop browsers supporting the Fullscreen API', () => {
+  const baseDesktop = {
+    hasDocument: true,
+    fullscreenEnabled: true,
+    hasRequestFullscreen: true,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+    platform: 'Win32',
+    maxTouchPoints: 0,
+    coarsePointerOnly: false,
+  };
+  assert.equal(shouldRequireFullscreen(baseDesktop), true);
+  // Unsupported browser (e.g. iPhone Safari without fullscreenEnabled)
+  assert.equal(shouldRequireFullscreen({ ...baseDesktop, fullscreenEnabled: false }), false);
+  assert.equal(shouldRequireFullscreen({ ...baseDesktop, hasRequestFullscreen: false }), false);
+  // Phone / Android / iOS / Tablet UAs
+  assert.equal(
+    shouldRequireFullscreen({ ...baseDesktop, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }),
+    false
+  );
+  assert.equal(
+    shouldRequireFullscreen({ ...baseDesktop, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' }),
+    false
+  );
+  assert.equal(
+    shouldRequireFullscreen({ ...baseDesktop, platform: 'MacIntel', maxTouchPoints: 5 }),
+    false
+  );
+  assert.equal(shouldRequireFullscreen({ ...baseDesktop, coarsePointerOnly: true }), false);
+});
+
+test('classifyHiddenReturn warns on 1st and 2nd short switch (<2s) and strikes on every 3rd short switch', () => {
+  // 1st short switch (<2000ms) -> warning toast
+  const r1 = classifyHiddenReturn(1000, 2200, false, 0);
+  assert.deepEqual(r1, { outcome: 'short_warning', nextShortSwitchCount: 1 });
+
+  // 2nd short switch -> warning toast
+  const r2 = classifyHiddenReturn(3000, 4800, false, r1.nextShortSwitchCount);
+  assert.deepEqual(r2, { outcome: 'short_warning', nextShortSwitchCount: 2 });
+
+  // 3rd short switch -> strike
+  const r3 = classifyHiddenReturn(5000, 5900, false, r2.nextShortSwitchCount);
+  assert.deepEqual(r3, { outcome: 'short_strike', nextShortSwitchCount: 3 });
+
+  // 4th short switch -> warning again, 6th -> strike again
+  const r4 = classifyHiddenReturn(7000, 7500, false, r3.nextShortSwitchCount);
+  assert.deepEqual(r4, { outcome: 'short_warning', nextShortSwitchCount: 4 });
+
+  // >= 2000ms -> immediate long_strike without incrementing short counter
+  const rLong = classifyHiddenReturn(1000, 3000, false, 1);
+  assert.deepEqual(rLong, { outcome: 'long_strike', nextShortSwitchCount: 1 });
 });
 
 

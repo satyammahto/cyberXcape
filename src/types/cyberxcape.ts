@@ -50,6 +50,8 @@ export interface TeamDoc {
   accessGranted: boolean;
   qualificationStatus: QualificationStatus;
   disqualificationReason?: string | null;
+  /** True when Stage 1 finalization disqualified the squad solely for ranking outside top %. */
+  disqualifiedByRank?: boolean;
   strikeCount: number;
   violations: AntiCheatViolation[];
   stage1StartedAtMs?: number | null;

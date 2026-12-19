@@ -77,6 +77,7 @@ create table if not exists public.arena_teams (
   qualification_status     text not null default 'PENDING'
                            check (qualification_status in ('PENDING','QUALIFIED','DISQUALIFIED')),
   disqualification_reason  text,
+  disqualified_by_rank     boolean default false,
   strike_count             integer not null default 0,
   violations               jsonb not null default '[]'::jsonb,
   stage1_started_at_ms     bigint,
@@ -132,7 +133,8 @@ alter table public.arena_settings  alter column shuffle_questions set default tr
 -- Stage 2 = C debugging code MCQs (questions carry a stage and an optional code snippet)
 alter table public.arena_questions add column if not exists stage              smallint not null default 1;
 alter table public.arena_questions add column if not exists code               text;
-alter table public.arena_teams     add column if not exists stage2_answers     jsonb not null default '{}'::jsonb;
+alter table public.arena_teams     add column if not exists stage2_answers       jsonb not null default '{}'::jsonb;
+alter table public.arena_teams     add column if not exists disqualified_by_rank boolean default false;
 
 -- Lock everything down: RLS on, no policies, no grants for public roles.
 alter table public.arena_settings   enable row level security;
